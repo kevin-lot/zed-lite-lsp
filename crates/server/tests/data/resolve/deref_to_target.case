@@ -1,0 +1,4 @@
+//- src/lib.rs
+trait Deref { type Target; } struct Inner; impl Inner { fn <def>go(&self) {} }
+struct Wrap; impl Deref for Wrap { type Target = Inner; }
+fn f(w: Wrap) { w.<ref>go(); }

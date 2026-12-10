@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct S { <def>a: i32 } fn f(s: S) { s.<ref>a; }

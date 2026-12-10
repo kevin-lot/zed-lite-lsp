@@ -1,0 +1,9 @@
+//- src/lib.rs
+libc_bitflags! {
+    /// "File mode / permissions" flags.
+    pub struct <def>Mode: mode_t {
+        /// Read, write and execute for owner.
+        S_IRWXU;
+    }
+}
+fn f(_: <ref>Mode) {}

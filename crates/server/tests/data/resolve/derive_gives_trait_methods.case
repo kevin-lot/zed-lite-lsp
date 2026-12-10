@@ -1,0 +1,2 @@
+//- src/lib.rs
+trait Clone { fn <def>clone(&self) -> Self; } #[derive(Clone)] struct S; fn f(s: S) { s.<ref>clone(); }

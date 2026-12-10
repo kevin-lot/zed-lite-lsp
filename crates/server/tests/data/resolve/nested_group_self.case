@@ -1,0 +1,2 @@
+//- src/lib.rs
+mod <def>m { pub fn g() {} } use m::{self as mm}; fn f() { <ref>mm::g(); }

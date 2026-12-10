@@ -1,0 +1,6 @@
+//- src/lib.rs
+mod net; pub fn <def>root_fn() {}
+//- src/net/mod.rs
+mod tcp;
+//- src/net/tcp.rs
+fn f() { crate::<ref>root_fn(); }

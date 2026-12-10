@@ -1,0 +1,2 @@
+//- src/lib.rs
+fn <def>top() {} mod m { fn f() { super::<ref>top(); crate::top(); } }

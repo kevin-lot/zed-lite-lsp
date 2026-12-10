@@ -1,0 +1,2 @@
+//- src/lib.rs
+enum E { <def>Empty, Full } use E::*; fn f(e: E) { match e { <ref>Empty => {} _ => {} } }

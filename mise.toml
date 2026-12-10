@@ -1,0 +1,11 @@
+# Tool versions for this project. Tasks: `mise tasks` (scripts in mise-tasks/).
+[tools]
+rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal", targets = "wasm32-wasip2" }
+shellcheck = "0.11.0"
+# Format of the shell scripts, with the options of .editorconfig (mise run check).
+shfmt = "3.15.0"
+
+# The tasks of Hardening, from the submodule tools/hardening. Keep mise-tasks: includes replaces
+# the default folders.
+[task_config]
+includes = ["mise-tasks", "tools/hardening/tasks"]

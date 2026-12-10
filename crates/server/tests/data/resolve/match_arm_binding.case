@@ -1,0 +1,2 @@
+//- src/lib.rs
+enum E { A(i32) } fn f(e: E) { match e { E::A(<def>n) => <ref>n } }

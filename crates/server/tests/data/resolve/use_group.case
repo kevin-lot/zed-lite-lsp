@@ -1,0 +1,2 @@
+//- src/lib.rs
+mod m { pub fn a() {} pub fn <def>b() {} } use m::{a, b}; fn f() { <ref>b(); }

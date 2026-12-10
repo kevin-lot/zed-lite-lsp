@@ -1,0 +1,57 @@
+# zed-lite-lsp
+
+A light language server for Rust, made for [Zed](https://zed.dev). It gives three features:
+
+- Go to Definition.
+- Find References.
+- Rename.
+
+It uses much less memory than rust-analyzer. It does not compile the code: it parses the files
+with tree-sitter and resolves the names by scope and module path. The results are good for most
+code, but not exact. [design/limits.md](design/limits.md) lists what it does not do.
+
+It is a prototype. The resolver is a port of the Rust support of Lite (an IntelliJ plugin).
+
+## Memory
+
+One process for each Zed window. Measured with two projects open (51 + 2 files):
+
+| Setup | RSS |
+|---|---|
+| Zed + rust-analyzer | about 2.7 GB |
+| IntelliJ + Lite | about 1.5 GB |
+| Zed + zed-lite-lsp | about 0.43 GB (Zed 355 MB, server 18 to 75 MB) |
+
+## Install
+
+You need Rust 1.100 or later ([mise](https://mise.jdx.dev) installs it: `mise install`).
+
+```bash
+cargo install --locked --path crates/server
+```
+
+Then install the Zed extension of `extension/` as a dev extension, and turn off rust-analyzer
+for Rust. The steps are in [doc/DOC.md](doc/DOC.md).
+
+## Run
+
+Zed starts the server. You can also use the command line:
+
+```bash
+zed-lite-lsp definition src/main.rs:12:8
+zed-lite-lsp references src/main.rs:12:8
+zed-lite-lsp index --walk ~/project-a ~/project-b
+```
+
+## Develop
+
+```bash
+mise run check
+```
+
+It formats, checks the order of the code (Hardening), runs clippy and the tests, and lints the
+extension for `wasm32-wasip2`.
+
+## License
+
+GPL-3.0-or-later.

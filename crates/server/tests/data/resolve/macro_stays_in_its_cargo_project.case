@@ -1,0 +1,13 @@
+//- app/Cargo.toml
+[package]
+name = "app"
+//- app/src/lib.rs
+mod util;
+fn f() { <ref>shout!(); }
+//- app/src/util.rs
+#[macro_export] macro_rules! <def>shout { () => {} }
+//- other/Cargo.toml
+[package]
+name = "other"
+//- other/src/lib.rs
+#[macro_export] macro_rules! shout { () => {} }

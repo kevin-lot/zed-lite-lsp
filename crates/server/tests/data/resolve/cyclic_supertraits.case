@@ -1,0 +1,2 @@
+//- src/lib.rs
+trait A: B {} trait B: A {} fn f<T: A>(t: T) { t.<ref>nope(); }

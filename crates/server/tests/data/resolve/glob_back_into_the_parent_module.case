@@ -1,0 +1,20 @@
+//- src/lib.rs
+pub mod wire;
+mod user;
+//- src/wire/mod.rs
+mod utils;
+pub use utils::*;
+mod array;
+pub use array::*;
+mod variant;
+pub use variant::*;
+//- src/wire/utils.rs
+use crate::wire::Array;
+//- src/wire/array.rs
+use crate::wire::{Variant, utils};
+pub struct Array;
+//- src/wire/variant.rs
+use crate::wire::Array;
+pub enum <def>Variant {}
+//- src/user.rs
+use crate::wire::<ref>Variant;

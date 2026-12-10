@@ -1,0 +1,2 @@
+//- src/lib.rs
+fn f(<def>a: i32) { <ref>a; }

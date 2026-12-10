@@ -1,0 +1,4 @@
+//- src/lib.rs
+mod <ref>util;
+//- src/util.rs
+<def>pub fn x() {}

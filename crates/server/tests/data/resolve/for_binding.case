@@ -1,0 +1,2 @@
+//- src/lib.rs
+fn f() { for <def>i in 0..3 { <ref>i; } }

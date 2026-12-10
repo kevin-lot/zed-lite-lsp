@@ -1,0 +1,15 @@
+//- src/lib.rs
+mod docs;
+macro_rules! crate_root {
+    () => {
+        pub struct <def>Deserialize;
+    };
+}
+crate_root!();
+fn f(_: <ref>Deserialize) {}
+//- src/docs.rs
+macro_rules! crate_root {
+    () => {
+        pub struct Other;
+    };
+}

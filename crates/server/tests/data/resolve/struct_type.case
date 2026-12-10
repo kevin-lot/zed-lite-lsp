@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct <def>S; fn f(_: <ref>S) {}

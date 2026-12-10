@@ -1,0 +1,4 @@
+//- src/lib.rs
+mod util; fn f() { util::<ref>helper(); }
+//- src/util.rs
+pub fn <def>helper() {}

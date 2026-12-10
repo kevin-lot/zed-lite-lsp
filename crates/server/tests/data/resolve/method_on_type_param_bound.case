@@ -1,0 +1,2 @@
+//- src/lib.rs
+trait Speak { fn <def>speak(&self); } fn f<T: Speak>(t: T) { t.<ref>speak(); }

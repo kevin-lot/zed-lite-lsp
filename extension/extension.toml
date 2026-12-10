@@ -1,0 +1,10 @@
+id = "zed-lite-lsp"
+name = "Lite LSP"
+description = "A light Rust language server: definition, references and rename."
+version = "0.1.0"
+schema_version = 1
+authors = ["Kevin Lot"]
+
+[language_servers.zed-lite-lsp]
+name = "Lite LSP"
+languages = ["Rust"]

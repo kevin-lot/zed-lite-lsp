@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct In { <def>v: i32 } enum O { S(In), N } fn f(o: O) { if let O::S(x) = o { x.<ref>v; } }

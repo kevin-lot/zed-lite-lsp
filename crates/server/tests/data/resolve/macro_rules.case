@@ -1,0 +1,2 @@
+//- src/lib.rs
+macro_rules! <def>m { () => {} } fn f() { <ref>m!(); }

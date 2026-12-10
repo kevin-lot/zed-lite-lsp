@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct S { <def>a: i32 } fn f(xs: [S; 2]) { for s in xs { s.<ref>a; } }

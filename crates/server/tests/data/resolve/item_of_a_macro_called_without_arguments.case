@@ -1,0 +1,14 @@
+//- src/root.rs
+macro_rules! crate_root {
+    () => {
+        pub mod de;
+        pub use crate::de::Deserialize;
+    };
+}
+//- src/de.rs
+pub trait <def>Deserialize {}
+//- src/lib.rs
+#[macro_use]
+mod root;
+crate_root!();
+fn f(_: &dyn crate::<ref>Deserialize) {}

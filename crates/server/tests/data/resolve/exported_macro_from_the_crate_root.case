@@ -1,0 +1,6 @@
+//- src/macros.rs
+#[macro_export]
+macro_rules! <def>bail { () => {} }
+//- src/lib.rs
+mod macros;
+use crate::<ref>bail;

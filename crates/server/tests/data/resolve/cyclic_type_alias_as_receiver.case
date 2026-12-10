@@ -1,0 +1,2 @@
+//- src/lib.rs
+type A = B; type B = A; fn f(x: A) { x.<ref>nope(); }

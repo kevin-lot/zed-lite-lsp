@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct S; impl S { fn <def>new() -> S { S } } fn f() { S::<ref>new(); }

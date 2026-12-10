@@ -1,0 +1,5 @@
+# The format of the shell scripts: shfmt reads these options (mise run check).
+[mise-tasks/*]
+binary_next_line = true
+indent_size = 2
+indent_style = space

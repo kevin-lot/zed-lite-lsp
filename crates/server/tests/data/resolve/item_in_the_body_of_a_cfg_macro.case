@@ -1,0 +1,6 @@
+//- src/lib.rs
+macro_rules! cfg_sync { ($($item:item)*) => { $($item)* } }
+cfg_sync! {
+    pub struct <def>Notify;
+}
+fn f(_: <ref>Notify) {}

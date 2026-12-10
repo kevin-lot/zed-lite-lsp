@@ -1,0 +1,2 @@
+//- src/lib.rs
+trait T { fn <def>dflt(&self) {} } struct S; impl T for S {} fn f(s: S) { s.<ref>dflt(); }

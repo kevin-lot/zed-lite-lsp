@@ -1,0 +1,73 @@
+//- Cargo.toml
+[package]
+name = "playground"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[features]
+default = ["shapes"]
+shapes = []
+verbose = ["shapes"]
+//- src/lib.rs
+//! Shapes shared by the playground binary.
+pub mod shapes;
+
+pub use shapes::{Circle, Rectangle, Shape};
+
+/// The largest shape by area, if any.
+pub fn largest(shapes: &[Box<dyn Shape>]) -> Option<&dyn Shape> {
+    shapes.iter().map(|s| s.as_ref()).max_by(|a, b| a.area().total_cmp(&b.area()))
+}
+//- src/shapes.rs
+use std::fmt;
+
+pub trait Shape: fmt::Debug {
+    fn name(&self) -> &str;
+    fn area(&self) -> f64;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Circle {
+    pub radius: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Rectangle {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Shape for Circle {
+    fn name(&self) -> &str { "circle" }
+    fn area(&self) -> f64 { std::f64::consts::PI * self.radius * self.radius }
+}
+
+impl Shape for Rectangle {
+    fn name(&self) -> &str { "rectangle" }
+    fn area(&self) -> f64 { self.width * self.height }
+}
+
+impl Circle {
+    pub fn scaled(self, factor: f64) -> Circle {
+        Circle { radius: self.radius * factor }
+    }
+}
+//- src/main.rs
+use playground::{largest, Circle, Rectangle, Shape};
+
+fn main() {
+    let shapes: Vec<Box<dyn Shape>> = vec![
+        Box::new(Circle { radius: 1.0 }.scaled(2.0)),
+        Box::new(Rectangle { width: 3.0, height: 4.0 }),
+    ];
+    let names: Vec<String> = shapes.iter().map(|s| s.name().to_uppercase()).collect();
+    println!("{}", names.join(", "));
+    if let Some(big) = largest(&shapes) {
+        println!("largest: {} ({:.2})", big.name(), big.area());
+    }
+}

@@ -1,0 +1,2 @@
+//- src/lib.rs
+fn f() { fn <def>inner() {} <ref>inner(); }

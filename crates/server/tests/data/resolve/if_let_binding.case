@@ -1,0 +1,2 @@
+//- src/lib.rs
+enum O { S(i32), N } fn f(o: O) { if let O::S(<def>v) = o { <ref>v; } }

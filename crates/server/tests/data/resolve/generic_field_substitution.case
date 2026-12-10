@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct In { <def>x: i32 } struct W<T> { inner: T } fn f(w: W<In>) { w.inner.<ref>x; }

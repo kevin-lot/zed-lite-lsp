@@ -1,0 +1,2 @@
+//- src/lib.rs
+mod m { pub struct <def>Thing; } use m::Thing as T; fn f(_: <ref>T) {}

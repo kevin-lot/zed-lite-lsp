@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct P(i32, <def>i32); fn f(p: P) { p.<ref>1; }

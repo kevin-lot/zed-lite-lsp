@@ -1,0 +1,6 @@
+//- src/a.rs
+macro_rules! <def>shout { () => {} }
+//- src2/b.rs
+macro_rules! shout { () => {} }
+//- src/lib.rs
+fn f() { <ref>shout!(); }

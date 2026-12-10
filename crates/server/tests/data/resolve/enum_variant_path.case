@@ -1,0 +1,2 @@
+//- src/lib.rs
+enum E { <def>A, B } fn f() { E::<ref>A; }

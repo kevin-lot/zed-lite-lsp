@@ -1,0 +1,12 @@
+/target
+/extension/target
+/extension/extension.wasm
+
+# Local files of each developer: settings, secrets, Claude memory
+*.local
+*.local.*
+.memory/
+
+# >>> hardening
+.claude/skills/hardening
+# <<< hardening
