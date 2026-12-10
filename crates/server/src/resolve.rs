@@ -165,7 +165,7 @@ impl<'w> Resolver<'w> {
         let position = index
             .files
             .iter()
-            .position(|info| info.module == module && !info.expansion)?;
+            .position(|info| info.module == module && !info.expansion && !info.removed)?;
         u32::try_from(position).ok().map(FileId)
     }
 

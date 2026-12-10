@@ -65,9 +65,10 @@ impl World {
             return u32::try_from(found).unwrap_or(0);
         }
         let mut index = Index::build(&index::rust_files(dir), false);
+        let texts = |path: &Path| text_of(&self.overlays, path);
         for (path, text) in &self.overlays {
             if path.starts_with(dir) {
-                index.update_file(path, text.clone());
+                index.update_file(path, text.clone(), &texts);
             }
         }
         self.roots.push(Root {
@@ -196,10 +197,7 @@ impl World {
 
     /// The text of a file of an index: the open document, or the file on disk.
     pub fn text(&self, path: &Path) -> Option<String> {
-        if let Some(text) = self.overlays.get(path) {
-            return Some(text.clone());
-        }
-        std::fs::read_to_string(path).ok()
+        text_of(&self.overlays, path)
     }
 
     /// A root that uses the dependency of a file, and the folder of this dependency.
@@ -211,6 +209,8 @@ impl World {
     }
 
     fn update(&mut self, root: u32, path: &Path, text: Option<String>) {
+        let overlays = &self.overlays;
+        let texts = |path: &Path| text_of(overlays, path);
         let info = match self.roots.get_mut(root as usize) {
             None => return,
             Some(info) => info,
@@ -220,8 +220,8 @@ impl World {
             Some(index) => index,
         };
         match text {
-            None => index.remove_file(path),
-            Some(text) => index.update_file(path, text),
+            None => index.remove_file(path, &texts),
+            Some(text) => index.update_file(path, text, &texts),
         }
     }
 }
@@ -235,4 +235,12 @@ impl Default for World {
             roots: Vec::new(),
         }
     }
+}
+
+/// The text of a file: the open document, or the file on disk.
+fn text_of(overlays: &HashMap<PathBuf, String>, path: &Path) -> Option<String> {
+    if let Some(text) = overlays.get(path) {
+        return Some(text.clone());
+    }
+    std::fs::read_to_string(path).ok()
 }

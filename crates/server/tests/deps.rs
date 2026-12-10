@@ -103,6 +103,31 @@ fn a_renamed_dependency_uses_its_library_and_not_a_binary() {
 }
 
 #[test]
+fn a_version_missing_on_disk_leaves_the_other_one() {
+    let lock = format!(
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"bitflags 1.3.2\",\n]\n{}{}",
+        registry_package("bitflags", "1.3.2"),
+        registry_package("bitflags", "2.4.0"),
+    );
+    let project = Project::new(&[
+        ("project/Cargo.lock", &lock),
+        ("project/src/lib.rs", "use bitflags::Flags;\n"),
+        (
+            "registry/index/bitflags-2.4.0/Cargo.toml",
+            "[package]\nname = \"bitflags\"\n",
+        ),
+        (
+            "registry/index/bitflags-2.4.0/src/lib.rs",
+            "pub struct Flags;\n",
+        ),
+    ]);
+    assert_eq!(
+        project.definition("project/src/lib.rs", "bitflags::Flags"),
+        ["bitflags-2.4.0/src/lib.rs"]
+    );
+}
+
+#[test]
 fn an_open_file_of_a_dependency_makes_no_root_and_cannot_be_renamed() {
     let lock = format!("{LOCK_HEAD}{}", registry_package("dep", "1.0.0"));
     let mut project = Project::new(&[

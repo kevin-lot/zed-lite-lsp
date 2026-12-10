@@ -12,6 +12,9 @@ use tree_sitter::Node;
 use crate::layout::{self, Layout};
 use crate::parse;
 
+/// The text of a file: the open document, or the file on disk.
+pub type Texts<'a> = dyn Fn(&Path) -> Option<String> + 'a;
+
 /// A crate of the index.
 #[derive(Debug)]
 pub struct CrateInfo {
@@ -50,6 +53,10 @@ pub struct FileInfo {
     /// The names of the file: the index removes them when the file changes.
     names: Vec<Name>,
     pub path: PathBuf,
+    /// True for a file that is gone from the disk.
+    pub removed: bool,
+    /// The modules that hold the `use` items of the file.
+    use_modules: Vec<ModId>,
 }
 
 /// An `impl` block, found again with a parse of its file.
@@ -106,7 +113,7 @@ impl Index {
         for summary in summaries.into_iter().flatten() {
             index.add(summary);
         }
-        index.expand_calls();
+        index.expand_calls(|_, _| true, &|path| std::fs::read_to_string(path).ok());
         index
     }
 
@@ -159,13 +166,22 @@ impl Index {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Removes a file that is gone.
-    pub fn remove_file(&mut self, path: &Path) {
-        if let Some(file) = self.file(path) {
-            self.forget(file);
-            self.drop_calls(file);
-            self.expand_calls();
+    /// Removes a file that is gone. `texts` gives the text of the other files.
+    pub fn remove_file(&mut self, path: &Path, texts: &Texts<'_>) {
+        let file = match self.file_by_path.remove(path) {
+            None => return,
+            Some(file) => file,
+        };
+        let macros = self.macros_of(file);
+        self.forget(file);
+        self.drop_calls(file);
+        if let Some(info) = self.files.get_mut(file.0 as usize) {
+            info.removed = true;
         }
+        self.expand_calls(
+            |_, call| call.source == Some(file) || macros.contains(&call.name),
+            texts,
+        );
     }
 
     pub fn stats(&self) -> Stats {
@@ -185,17 +201,29 @@ impl Index {
             .map_or("", |text| text)
     }
 
-    /// Indexes a file again, with its new text.
-    pub fn update_file(&mut self, path: &Path, text: String) {
+    /// Indexes a file again, with its new text. `texts` gives the text of the other files: the
+    /// open documents first.
+    pub fn update_file(&mut self, path: &Path, text: String, texts: &Texts<'_>) {
+        let mut macros = Vec::new();
         if let Some(file) = self.file(path) {
+            macros = self.macros_of(file);
             self.forget(file);
             self.drop_calls(file);
         }
+        let first_new = self.calls.len();
         if let Some(summary) = summarize(path.to_path_buf(), text, self.declarations_only) {
             self.add(summary);
         }
-        // The file can hold a call or a macro of a call: all the expansions are made again.
-        self.expand_calls();
+        let file = match self.file(path) {
+            None => return,
+            Some(file) => file,
+        };
+        macros.extend(self.macros_of(file));
+        // Only the calls of this file, and the calls of a macro of this file, change.
+        self.expand_calls(
+            |at, call| at >= first_new || call.source == Some(file) || macros.contains(&call.name),
+            texts,
+        );
     }
 
     fn add(&mut self, summary: Summary) {
@@ -212,6 +240,7 @@ impl Index {
                 expansion,
                 module: call_module,
                 name,
+                source: None,
             });
         }
         for (start, end) in summary.occurrences {
@@ -270,6 +299,9 @@ impl Index {
             };
             if let Some(target) = self.modules.get_mut(use_module.0 as usize) {
                 target.uses.push(entry);
+            }
+            if let Some(info) = self.files.get_mut(file.0 as usize) {
+                info.use_modules.push(use_module);
             }
         }
     }
@@ -339,10 +371,14 @@ impl Index {
 
     /// Indexes the body of each macro that a module calls without arguments: serde defines its
     /// items in `macro_rules! crate_root`, then calls `crate_root!();`.
-    fn expand_calls(&mut self) {
+    fn expand_calls(&mut self, which: impl Fn(usize, &Call) -> bool, texts: &Texts<'_>) {
         for at in 0..self.calls.len() {
             let call = self.calls[at];
+            if !which(at, &call) {
+                continue;
+            }
             self.forget(call.expansion);
+            self.calls[at].source = None;
             let crate_id = self.module(call.module).map(|info| info.crate_id);
             let macros: Vec<Decl> = self.decls.get(&call.name).map_or_default(|decls| {
                 decls
@@ -368,9 +404,8 @@ impl Index {
                 None => continue,
                 Some(path) => path,
             };
-            let items = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| macro_items(&text, decl.start));
+            // The text of the open document: the offsets of the macro come from it.
+            let items = texts(&path).and_then(|text| macro_items(&text, decl.start));
             let items = match items {
                 None => continue,
                 Some(items) => items,
@@ -378,6 +413,7 @@ impl Index {
             if let Some(info) = self.files.get_mut(call.expansion.0 as usize) {
                 info.path = path;
             }
+            self.calls[at].source = Some(decl.file);
             let mut names = Vec::new();
             self.add_items(call.expansion, call.module, items, &mut names);
             self.set_names(call.expansion, names);
@@ -398,6 +434,8 @@ impl Index {
             module,
             names: Vec::new(),
             path: PathBuf::new(),
+            removed: false,
+            use_modules: Vec::new(),
         });
         file
     }
@@ -415,6 +453,8 @@ impl Index {
             module,
             names: Vec::new(),
             path: path.to_path_buf(),
+            removed: false,
+            use_modules: Vec::new(),
         });
         self.file_by_path.insert(path.to_path_buf(), file);
         file
@@ -443,9 +483,34 @@ impl Index {
                 occurrences.retain(|(other, _)| *other != file);
             }
         }
-        for module in &mut self.modules {
-            module.uses.retain(|entry| entry.file != file);
+        let modules = self
+            .files
+            .get_mut(file.0 as usize)
+            .map_or_default(|info| std::mem::take(&mut info.use_modules));
+        for module in modules {
+            if let Some(module) = self.modules.get_mut(module.0 as usize) {
+                module.uses.retain(|entry| entry.file != file);
+            }
         }
+    }
+
+    /// The names of the macros that a file declares.
+    fn macros_of(&self, file: FileId) -> Vec<Name> {
+        let names = self
+            .files
+            .get(file.0 as usize)
+            .map_or(&[][..], |info| &info.names);
+        names
+            .iter()
+            .copied()
+            .filter(|name| {
+                self.decls.get(name).is_some_and(|decls| {
+                    decls
+                        .iter()
+                        .any(|decl| decl.kind == Kind::Macro && decl.file == file)
+                })
+            })
+            .collect()
     }
 
     fn new(declarations_only: bool) -> Index {
@@ -547,7 +612,6 @@ pub struct Use {
     pub path: Box<[Name]>,
 }
 
-/// The state of the walk that collects the declarations of a file.
 /// A call to a macro without arguments, at item level.
 #[derive(Clone, Copy)]
 struct Call {
@@ -556,8 +620,11 @@ struct Call {
     expansion: FileId,
     module: ModId,
     name: Name,
+    /// The file of the macro of the last expansion.
+    source: Option<FileId>,
 }
 
+/// The state of the walk that collects the declarations of a file.
 struct Collect<'a> {
     calls: Vec<RawCall>,
     decls: Vec<RawDecl>,

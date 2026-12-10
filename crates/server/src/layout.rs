@@ -36,6 +36,52 @@ struct LockPackage {
     version: String,
 }
 
+/// The values of a `Cargo.toml` that the layout needs.
+#[derive(Default)]
+struct Manifest {
+    lib_name: Option<String>,
+    lib_path: Option<String>,
+    package_name: Option<String>,
+}
+
+impl Manifest {
+    /// The name of the library, as a path uses it.
+    fn crate_name(&self) -> Option<String> {
+        self.lib_name
+            .clone()
+            .or_else(|| self.package_name.clone())
+            .map(|name| name.replace('-', "_"))
+    }
+
+    /// The manifest of a package folder. A missing file gives no values.
+    fn read(dir: &Path) -> Manifest {
+        let mut manifest = Manifest::default();
+        let text = match fs::read_to_string(dir.join("Cargo.toml")) {
+            Err(_) => return manifest,
+            Ok(text) => text,
+        };
+        let mut section = "";
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                section = line;
+                continue;
+            }
+            match section {
+                "[lib]" => {
+                    manifest.lib_name = manifest.lib_name.or(toml_string(line, "name"));
+                    manifest.lib_path = manifest.lib_path.or(toml_string(line, "path"));
+                }
+                "[package]" => {
+                    manifest.package_name = manifest.package_name.or(toml_string(line, "name"));
+                }
+                _ => {}
+            }
+        }
+        manifest
+    }
+}
+
 /// The crates of the `Cargo.lock` files of a root, by the name that a path uses. A root can
 /// have more than one Cargo workspace. When a lock has two versions of a crate, the version
 /// that a package of the root uses wins, then the highest version.
@@ -68,28 +114,29 @@ pub fn dependencies(root: &Path, registries: &[PathBuf]) -> HashMap<String, Dep>
             Some((words.next()?.to_string(), words.next()?.to_string()))
         })
         .collect();
-    let mut chosen: HashMap<String, &LockPackage> = HashMap::new();
+    // Only the versions with sources on disk: a missing version must not hide another one.
+    let mut chosen: HashMap<String, (&LockPackage, PathBuf)> = HashMap::new();
     for package in packages.iter().filter(|package| package.registry) {
-        let is_used = used.contains(&(package.name.clone(), package.version.clone()));
-        let better = chosen.get(&package.name).is_none_or(|old| {
-            let old_used = used.contains(&(old.name.clone(), old.version.clone()));
-            (is_used, version_key(&package.version)) > (old_used, version_key(&old.version))
-        });
-        if better {
-            chosen.insert(package.name.clone(), package);
-        }
-    }
-    let mut by_package = HashMap::new();
-    let mut result = HashMap::new();
-    for (name, package) in chosen {
         let dir = registries
             .iter()
-            .map(|registry| registry.join(format!("{name}-{}", package.version)))
+            .map(|registry| registry.join(format!("{}-{}", package.name, package.version)))
             .find(|dir| dir.join("Cargo.toml").is_file());
         let dir = match dir {
             None => continue,
             Some(dir) => dir,
         };
+        let is_used = used.contains(&(package.name.clone(), package.version.clone()));
+        let better = chosen.get(&package.name).is_none_or(|(old, _)| {
+            let old_used = used.contains(&(old.name.clone(), old.version.clone()));
+            (is_used, version_key(&package.version)) > (old_used, version_key(&old.version))
+        });
+        if better {
+            chosen.insert(package.name.clone(), (package, dir));
+        }
+    }
+    let mut by_package = HashMap::new();
+    let mut result = HashMap::new();
+    for (name, (_, dir)) in chosen {
         let lib = crate_name(&dir).unwrap_or_else(|| name.replace('-', "_"));
         let dep = Dep { dir, lib };
         by_package.insert(name.replace('-', "_"), dep.clone());
@@ -123,12 +170,16 @@ pub fn layout(file: &Path) -> Layout {
         .iter()
         .map(|part| part.to_string_lossy().into_owned())
         .collect();
-    let name = crate_name(&dir).unwrap_or_else(|| stem(&dir));
+    // One read of the manifest for each file.
+    let manifest = Manifest::read(&dir);
+    let name = manifest.crate_name().unwrap_or_else(|| stem(&dir));
     let default_lib = dir.join("src").join("lib.rs");
-    if let Some(lib) = lib_path(&dir).filter(|lib| *lib != default_lib)
+    let lib_path = manifest.lib_path.map(|path| dir.join(path));
+    if let Some(lib) = lib_path.filter(|lib| *lib != default_lib)
         && let Some(rest) = lib.parent().and_then(|base| file.strip_prefix(base).ok())
         && !is_target_folder(&parts)
         && !parts.starts_with(&["src".to_string(), "bin".to_string()])
+        && parts != ["src", "main.rs"]
     {
         let rest: Vec<String> = rest
             .iter()
@@ -226,27 +277,7 @@ fn crate_dir(file: &Path) -> Option<PathBuf> {
 
 /// The name of the library in `Cargo.toml`: `[lib] name` first, then `[package] name`.
 fn crate_name(dir: &Path) -> Option<String> {
-    let manifest = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    let mut section = "";
-    let mut package = None;
-    let mut lib = None;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
-        let value = match toml_string(line, "name") {
-            None => continue,
-            Some(value) => value,
-        };
-        match section {
-            "[lib]" => lib = Some(value),
-            "[package]" => package = Some(value),
-            _ => {}
-        }
-    }
-    lib.or(package).map(|name| name.replace('-', "_"))
+    Manifest::read(dir).crate_name()
 }
 
 /// True for the parts of a path in `tests/`, `examples/`, `benches/` or `build.rs` of a package.
@@ -259,21 +290,7 @@ fn is_target_folder(parts: &[String]) -> bool {
 
 /// The file of `[lib] path` in the `Cargo.toml` of a package, when it is given.
 fn lib_path(dir: &Path) -> Option<PathBuf> {
-    let manifest = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
-    let mut section = "";
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
-        if section == "[lib]"
-            && let Some(path) = toml_string(line, "path")
-        {
-            return Some(dir.join(path));
-        }
-    }
-    None
+    Manifest::read(dir).lib_path.map(|path| dir.join(path))
 }
 
 /// The module path of the remaining parts of a file path.
@@ -395,6 +412,23 @@ fn version_key(version: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_custom_library_in_src_leaves_main_rs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"app\"\n[lib]\npath = \"src/core.rs\"\n",
+        )
+        .unwrap();
+        let main = layout(&dir.path().join("src/main.rs"));
+        assert!(!main.lib);
+        assert_eq!(main.crate_root, dir.path().join("src/main.rs"));
+        let core = layout(&dir.path().join("src/core.rs"));
+        assert!(core.lib);
+        assert_eq!(core.crate_root, dir.path().join("src/core.rs"));
+    }
 
     #[test]
     fn layout_of_files_without_manifest() {
