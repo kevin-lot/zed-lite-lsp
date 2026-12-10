@@ -12,7 +12,8 @@ pub struct LineIndex {
 impl LineIndex {
     #[must_use]
     pub fn new(text: &str, utf8: bool) -> LineIndex {
-        let mut starts = vec![0];
+        // The editor does not show a BOM: line 0 starts after it.
+        let mut starts = vec![text.strip_prefix('\u{feff}').map_or(0, |_| 3)];
         starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
         LineIndex { starts, utf8 }
     }
@@ -67,6 +68,19 @@ impl LineIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bom_is_not_a_column() {
+        let text = "\u{feff}use a;\n";
+        let index = LineIndex::new(text, false);
+        let a = text.find('a').unwrap();
+        let position = Position {
+            character: 4,
+            line: 0,
+        };
+        assert_eq!(index.position(text, a), position);
+        assert_eq!(index.offset(text, position), Some(a));
+    }
 
     #[test]
     fn utf16_counts_surrogate_pairs() {
