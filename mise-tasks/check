@@ -7,7 +7,7 @@ shfmt --diff mise-tasks/*
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path extension/Cargo.toml
 # The rules of Hardening, with the order of the Rust code.
-if [[ ! -d tools/hardening/tasks ]]; then
+if [[ ! -d tools/hardening/tasks-rust ]]; then
   echo "check: run: git submodule update --init" >&2
   exit 1
 fi

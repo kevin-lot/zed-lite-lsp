@@ -6,6 +6,7 @@ shellcheck = "0.11.0"
 shfmt = "3.15.0"
 
 # The tasks of Hardening, from the submodule tools/hardening. Keep mise-tasks: includes replaces
-# the default folders.
+# the default folders. tasks-rust gives the Rust checks of Hardening. The project has only Rust,
+# thus it does not include the folders of the other languages.
 [task_config]
-includes = ["mise-tasks", "tools/hardening/tasks"]
+includes = ["mise-tasks", "tools/hardening/tasks", "tools/hardening/tasks-rust"]
