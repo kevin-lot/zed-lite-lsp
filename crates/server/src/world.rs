@@ -1,7 +1,7 @@
 //! The roots of the window, their indexes, the dependencies and the open documents.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -51,6 +51,9 @@ pub enum Src {
 
 pub struct World {
     pub deps: RefCell<DepStore>,
+    /// The open files of dependencies whose text differs from the disk: their index comes from
+    /// the disk, so a position in them has no safe answer.
+    dirty_deps: HashSet<PathBuf>,
     /// The text of the open documents: it replaces the text on disk.
     pub overlays: HashMap<PathBuf, String>,
     /// The source folders of the Cargo registry. The tests use their own folders.
@@ -81,6 +84,7 @@ impl World {
 
     /// Closes a document: the index gets the text on disk again.
     pub fn close(&mut self, path: &Path) {
+        self.dirty_deps.remove(path);
         self.overlays.remove(path);
         self.reload(path);
     }
@@ -143,6 +147,9 @@ impl World {
         if let Some(root) = self.root_of(file) {
             return Some((root, Src::Root(root)));
         }
+        if self.dirty_deps.contains(file) {
+            return None;
+        }
         let (root, dir) = self.dep_root(file)?;
         let id = self.deps.borrow_mut().id(&dir)?;
         Some((root, Src::Dep(id)))
@@ -152,7 +159,13 @@ impl World {
     pub fn open(&mut self, path: &Path, text: String) {
         // A file of a dependency keeps the text on disk: its index comes from the disk.
         let root = match self.ensure_root(path) {
-            None => return,
+            None => {
+                self.dirty_deps.remove(path);
+                if !std::fs::read_to_string(path).is_ok_and(|disk| disk == text) {
+                    self.dirty_deps.insert(path.to_path_buf());
+                }
+                return;
+            }
             Some(root) => root,
         };
         self.overlays.insert(path.to_path_buf(), text.clone());
@@ -232,6 +245,7 @@ impl Default for World {
     fn default() -> Self {
         World {
             deps: RefCell::default(),
+            dirty_deps: HashSet::new(),
             overlays: HashMap::new(),
             registries: layout::registry_folders(),
             roots: Vec::new(),

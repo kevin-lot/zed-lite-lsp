@@ -121,10 +121,8 @@ impl Project {
             fs::write(full, text).unwrap();
         }
         fs::create_dir_all(dir.path().join("project/.git")).unwrap();
-        let mut world = World {
-            registries: vec![dir.path().join("registry/index")],
-            ..World::default()
-        };
+        let mut world = World::default();
+        world.registries = vec![dir.path().join("registry/index")];
         world.add_root(&dir.path().join("project"));
         Project { dir, world }
     }

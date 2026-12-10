@@ -128,7 +128,7 @@ fn a_version_missing_on_disk_leaves_the_other_one() {
 }
 
 #[test]
-fn an_edited_file_of_a_dependency_keeps_the_text_on_disk() {
+fn an_edited_file_of_a_dependency_gives_no_answer() {
     let lock = format!("{LOCK_HEAD}{}", registry_package("dep", "1.0.0"));
     let mut project = Project::new(&[
         ("project/Cargo.lock", &lock),
@@ -145,14 +145,15 @@ fn an_edited_file_of_a_dependency_keeps_the_text_on_disk() {
     ]);
     project.definition("project/src/lib.rs", "dep::Api");
     let lib = project.path("registry/index/dep-1.0.0/src/lib.rs");
-    project.world.open(
-        &lib,
-        format!("// New.\n{}", fs::read_to_string(&lib).unwrap()),
-    );
+    let disk = fs::read_to_string(&lib).unwrap();
+    project.world.open(&lib, format!("// New.\n{disk}"));
+    assert_eq!(project.world.text(&lib).unwrap(), disk);
+    // The buffer differs from the disk: no answer rather than a wrong one.
     assert_eq!(
-        project.world.text(&lib).unwrap(),
-        fs::read_to_string(&lib).unwrap()
+        project.definition("registry/index/dep-1.0.0/src/lib.rs", "pub use api::Api"),
+        Vec::<String>::new()
     );
+    project.world.open(&lib, disk);
     assert_eq!(
         project.definition("registry/index/dep-1.0.0/src/lib.rs", "pub use api::Api"),
         ["dep-1.0.0/src/api.rs"]
