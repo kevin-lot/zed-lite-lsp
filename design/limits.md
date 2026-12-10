@@ -11,13 +11,14 @@ not exact.
 | Items in a function body (`fn f() { struct S; }`) | Only for dependencies. In a root they are indexed. |
 | Files that git ignores, and `target/` | The index uses the rules of `.gitignore`. |
 | Dependencies from git or from a path outside the root | Only the Cargo registry is read. |
+| The version of a crate that a dependency uses | When `Cargo.lock` has two versions of a crate, one version applies to all the root: the version that a package of the root uses, else the highest. |
 
 ## Macros
 
 | Case | What the server does |
 |---|---|
 | `macro_rules!` called at item level with a body (`cfg_x! { … }`) | It indexes the items of the body. |
-| `macro_rules!` called without arguments (`crate_root!();`) | It indexes the items of the first rule, once, when it builds the index. |
+| `macro_rules!` called without arguments (`crate_root!();`) | It indexes the items of the first rule. It does this again after each change to a file of the root. The macro text comes from the disk, not from the open document. |
 | Other `macro_rules!` | No expansion. A name in the arguments resolves by name in the same package. |
 | `bitflags!` and similar | It finds `struct Name`, `enum Name`, `fn name` … at the top of the body. |
 | Procedural macros and `derive` | No expansion. A `derive` of a known trait gives the trait methods. |
@@ -38,6 +39,7 @@ not exact.
 | Go to Definition, Find References, Rename | Yes. |
 | Rename of a file module (`mod x;`) | Refused: the server does not move files. |
 | Rename in a dependency | Refused. |
+| Rename to a keyword (`type`, `fn`, `gen` …) | Refused. Raw identifiers (`r#type`) are not supported. |
 | Go to Implementation, hover, completion, diagnostics | No. |
 
 ## Cost

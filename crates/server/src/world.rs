@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::index::{self, Index, ModId};
-use crate::layout;
+use crate::layout::{self, Dep};
 
 /// The indexes of the dependencies. The server indexes a dependency when a path names it.
 #[derive(Default)]
@@ -21,7 +21,12 @@ impl DepStore {
         if let Some(id) = self.by_dir.get(dir) {
             return Some(*id);
         }
-        let files = index::rust_files(&dir.join("src"));
+        // The library only: not the tests, the examples or the build script of the package.
+        let skipped = ["benches", "build.rs", "examples", "tests"].map(|name| dir.join(name));
+        let files: Vec<PathBuf> = index::rust_files(&layout::library_dir(dir))
+            .into_iter()
+            .filter(|file| !skipped.iter().any(|skip| file.starts_with(skip)))
+            .collect();
         let id = u32::try_from(self.indexes.len()).ok()?;
         self.indexes.push(Rc::new(Index::build(&files, true)));
         self.by_dir.insert(dir.to_path_buf(), id);
@@ -32,7 +37,7 @@ impl DepStore {
 /// A root: a repository, or a Cargo workspace. Each lookup stays in one root.
 pub struct Root {
     /// The crates of `Cargo.lock`, by the name that a path uses.
-    pub deps: HashMap<String, PathBuf>,
+    pub deps: HashMap<String, Dep>,
     pub dir: PathBuf,
     pub index: Rc<Index>,
 }
@@ -44,11 +49,12 @@ pub enum Src {
     Root(u32),
 }
 
-#[derive(Default)]
 pub struct World {
     pub deps: RefCell<DepStore>,
     /// The text of the open documents: it replaces the text on disk.
     pub overlays: HashMap<PathBuf, String>,
+    /// The source folders of the Cargo registry. The tests use their own folders.
+    pub registries: Vec<PathBuf>,
     pub roots: Vec<Root>,
 }
 
@@ -65,7 +71,7 @@ impl World {
             }
         }
         self.roots.push(Root {
-            deps: layout::dependencies(dir),
+            deps: layout::dependencies(dir, &self.registries),
             dir: dir.to_path_buf(),
             index: Rc::new(index),
         });
@@ -80,22 +86,30 @@ impl World {
 
     /// The crate root of a dependency of a root. It indexes the dependency on first use.
     pub fn dep_crate(&self, root: u32, name: &str) -> Option<(Src, ModId)> {
-        let dir = self.roots.get(root as usize)?.deps.get(name)?;
+        let dep = self.roots.get(root as usize)?.deps.get(name)?;
         let mut store = self.deps.borrow_mut();
-        let id = store.id(dir)?;
+        let id = store.id(&dep.dir)?;
         let index = store.indexes.get(id as usize)?;
-        let module = index
-            .crate_named(name)
-            .or_else(|| index.crates.first().map(|c| c.root))?;
+        let module = index.crate_named(&dep.lib).or_else(|| {
+            index
+                .crates
+                .iter()
+                .find(|info| info.lib)
+                .map(|info| info.root)
+        })?;
         Some((Src::Dep(id), module))
     }
 
-    /// The root of a file. It indexes the root on first use.
-    pub fn ensure_root(&mut self, file: &Path) -> u32 {
+    /// The root of a file. It indexes the root on first use. A file of a dependency gets no
+    /// root: its requests go to the root that uses the dependency.
+    pub fn ensure_root(&mut self, file: &Path) -> Option<u32> {
         if let Some(root) = self.root_of(file) {
-            return root;
+            return Some(root);
         }
-        self.add_root(&layout::root_of(file))
+        if self.dep_root(file).is_some() {
+            return None;
+        }
+        Some(self.add_root(&layout::root_of(file)))
     }
 
     pub fn index(&self, src: Src) -> Option<Rc<Index>> {
@@ -123,11 +137,23 @@ impl World {
         self.deps.borrow().indexes.len()
     }
 
+    /// The root and the index of a file: a file of a root, or of a dependency of a root.
+    pub fn locate(&self, file: &Path) -> Option<(u32, Src)> {
+        if let Some(root) = self.root_of(file) {
+            return Some((root, Src::Root(root)));
+        }
+        let (root, dir) = self.dep_root(file)?;
+        let id = self.deps.borrow_mut().id(&dir)?;
+        Some((root, Src::Dep(id)))
+    }
+
     /// Opens or changes a document.
     pub fn open(&mut self, path: &Path, text: String) {
         let root = self.ensure_root(path);
         self.overlays.insert(path.to_path_buf(), text.clone());
-        self.update(root, path, Some(text));
+        if let Some(root) = root {
+            self.update(root, path, Some(text));
+        }
     }
 
     /// Indexes a file again from the disk, or removes it when it is gone.
@@ -141,6 +167,21 @@ impl World {
         };
         let text = std::fs::read_to_string(path).ok();
         self.update(root, path, text);
+    }
+
+    /// Reads the dependencies of the root of a `Cargo.toml` or a `Cargo.lock` again.
+    pub fn reload_dependencies(&mut self, manifest: &Path) {
+        let root = match self.root_of(manifest) {
+            None => return,
+            Some(root) => root,
+        };
+        let deps = match self.roots.get(root as usize) {
+            None => return,
+            Some(info) => layout::dependencies(&info.dir, &self.registries),
+        };
+        if let Some(info) = self.roots.get_mut(root as usize) {
+            info.deps = deps;
+        }
     }
 
     /// The deepest root that holds the file.
@@ -161,6 +202,14 @@ impl World {
         std::fs::read_to_string(path).ok()
     }
 
+    /// A root that uses the dependency of a file, and the folder of this dependency.
+    fn dep_root(&self, file: &Path) -> Option<(u32, PathBuf)> {
+        self.roots.iter().enumerate().find_map(|(root, info)| {
+            let dep = info.deps.values().find(|dep| file.starts_with(&dep.dir))?;
+            Some((u32::try_from(root).ok()?, dep.dir.clone()))
+        })
+    }
+
     fn update(&mut self, root: u32, path: &Path, text: Option<String>) {
         let info = match self.roots.get_mut(root as usize) {
             None => return,
@@ -173,6 +222,17 @@ impl World {
         match text {
             None => index.remove_file(path),
             Some(text) => index.update_file(path, text),
+        }
+    }
+}
+
+impl Default for World {
+    fn default() -> Self {
+        World {
+            deps: RefCell::default(),
+            overlays: HashMap::new(),
+            registries: layout::registry_folders(),
+            roots: Vec::new(),
         }
     }
 }

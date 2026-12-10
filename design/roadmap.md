@@ -5,8 +5,7 @@
    [doc/memory-measurement.md](../doc/memory-measurement.md).
 2. Index `std`, `core` and `alloc` from the `rust-src` component of the toolchain, on demand,
    like the other dependencies.
-3. Run the expansion of the macros called without arguments again after a change to a file.
-4. Read `#[path]` on a module.
+3. Read `#[path]` on a module.
 
 ## Later
 - Go to Implementation: the index already keeps the `impl` blocks.

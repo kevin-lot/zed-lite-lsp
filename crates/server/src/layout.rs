@@ -4,6 +4,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// A dependency of a root: the folder of its package and the name of its library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dep {
+    pub dir: PathBuf,
+    /// The name of the library crate, as a path uses it.
+    pub lib: String,
+}
+
 /// The place of a file in its crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -17,18 +25,29 @@ pub struct Layout {
     pub module_path: Vec<String>,
 }
 
-/// The crates of the `Cargo.lock` files of a root, with the folder of their source in the
-/// Cargo registry. A root can have more than one Cargo workspace.
+/// A package of a `Cargo.lock`.
+#[derive(Default)]
+struct LockPackage {
+    /// The entries of `dependencies`: `name` or `name version`.
+    dependencies: Vec<String>,
+    name: String,
+    /// True for a package of a registry. The packages of the workspace have no source.
+    registry: bool,
+    version: String,
+}
+
+/// The crates of the `Cargo.lock` files of a root, by the name that a path uses. A root can
+/// have more than one Cargo workspace. When a lock has two versions of a crate, the version
+/// that a package of the root uses wins, then the highest version.
 #[must_use]
-pub fn dependencies(root: &Path) -> HashMap<String, PathBuf> {
-    let registries = registry_folders();
-    let mut result = HashMap::new();
+pub fn dependencies(root: &Path, registries: &[PathBuf]) -> HashMap<String, Dep> {
     let files = ignore::WalkBuilder::new(root)
         .filter_entry(|entry| entry.file_name() != "target")
         .build()
         .flatten()
         .filter(|entry| entry.file_name() == "Cargo.lock" || entry.file_name() == "Cargo.toml")
         .map(ignore::DirEntry::into_path);
+    let mut packages = Vec::new();
     let mut renames = Vec::new();
     for file in files {
         let text = match fs::read_to_string(&file) {
@@ -36,13 +55,49 @@ pub fn dependencies(root: &Path) -> HashMap<String, PathBuf> {
             Ok(text) => text,
         };
         match file.file_name().and_then(|name| name.to_str()) {
-            Some("Cargo.lock") => read_lock(&text, &registries, &mut result),
+            Some("Cargo.lock") => packages.extend(read_lock(&text)),
             _ => renames.extend(read_renames(&text)),
         }
     }
+    let used: Vec<(String, String)> = packages
+        .iter()
+        .filter(|package| !package.registry)
+        .flat_map(|package| package.dependencies.iter())
+        .filter_map(|entry| {
+            let mut words = entry.split_whitespace();
+            Some((words.next()?.to_string(), words.next()?.to_string()))
+        })
+        .collect();
+    let mut chosen: HashMap<String, &LockPackage> = HashMap::new();
+    for package in packages.iter().filter(|package| package.registry) {
+        let is_used = used.contains(&(package.name.clone(), package.version.clone()));
+        let better = chosen.get(&package.name).is_none_or(|old| {
+            let old_used = used.contains(&(old.name.clone(), old.version.clone()));
+            (is_used, version_key(&package.version)) > (old_used, version_key(&old.version))
+        });
+        if better {
+            chosen.insert(package.name.clone(), package);
+        }
+    }
+    let mut by_package = HashMap::new();
+    let mut result = HashMap::new();
+    for (name, package) in chosen {
+        let dir = registries
+            .iter()
+            .map(|registry| registry.join(format!("{name}-{}", package.version)))
+            .find(|dir| dir.join("Cargo.toml").is_file());
+        let dir = match dir {
+            None => continue,
+            Some(dir) => dir,
+        };
+        let lib = crate_name(&dir).unwrap_or_else(|| name.replace('-', "_"));
+        let dep = Dep { dir, lib };
+        by_package.insert(name.replace('-', "_"), dep.clone());
+        result.insert(dep.lib.clone(), dep);
+    }
     for (alias, package) in renames {
-        if let Some(dir) = result.get(&package.replace('-', "_")).cloned() {
-            result.entry(alias).or_insert(dir);
+        if let Some(dep) = by_package.get(&package.replace('-', "_")) {
+            result.entry(alias).or_insert_with(|| dep.clone());
         }
     }
     result
@@ -69,6 +124,18 @@ pub fn layout(file: &Path) -> Layout {
         .map(|part| part.to_string_lossy().into_owned())
         .collect();
     let name = crate_name(&dir).unwrap_or_else(|| stem(&dir));
+    let default_lib = dir.join("src").join("lib.rs");
+    if let Some(lib) = lib_path(&dir).filter(|lib| *lib != default_lib)
+        && let Some(rest) = lib.parent().and_then(|base| file.strip_prefix(base).ok())
+        && !is_target_folder(&parts)
+        && !parts.starts_with(&["src".to_string(), "bin".to_string()])
+    {
+        let rest: Vec<String> = rest
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect();
+        return modules(name, lib, true, &rest);
+    }
     let src = dir.join("src");
     match parts.first().map(String::as_str) {
         Some("benches" | "examples" | "tests") if parts.len() == 2 => alone_root(file),
@@ -93,13 +160,35 @@ pub fn layout(file: &Path) -> Layout {
     }
 }
 
+/// The folder of the library of a package: the folder of `[lib] path`, or `src`.
+#[must_use]
+pub fn library_dir(dir: &Path) -> PathBuf {
+    lib_path(dir)
+        .and_then(|lib| lib.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| dir.join("src"))
+}
+
 /// The folder of the Cargo package of a file. A file outside a package is its own package.
 #[must_use]
 pub fn package_dir(file: &Path) -> PathBuf {
     crate_dir(file).unwrap_or_else(|| file.to_path_buf())
 }
 
-/// The root of a file: the nearest folder with `.git`, or the outermost one with `Cargo.toml`.
+/// The source folders of the Cargo registry: `$CARGO_HOME/registry/src/*`.
+#[must_use]
+pub fn registry_folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    let entries = match home.map(|home| fs::read_dir(home.join("registry").join("src"))) {
+        Some(Ok(entries)) => entries,
+        Some(Err(_)) | None => return Vec::new(),
+    };
+    entries.flatten().map(|entry| entry.path()).collect()
+}
+
+/// The root of a file: the nearest folder with `.git`, or the outermost one with `Cargo.toml`,
+/// or else the file itself.
 #[must_use]
 pub fn root_of(file: &Path) -> PathBuf {
     let mut cargo = None;
@@ -111,7 +200,8 @@ pub fn root_of(file: &Path) -> PathBuf {
             cargo = Some(dir.to_path_buf());
         }
     }
-    cargo.unwrap_or_else(|| file.parent().unwrap_or(file).to_path_buf())
+    // A file outside a project is a root alone: its folder can be large (the home folder).
+    cargo.unwrap_or_else(|| file.to_path_buf())
 }
 
 /// A file of `tests/`, `examples/`, `benches/` or `src/bin/` that is a crate root.
@@ -159,11 +249,31 @@ fn crate_name(dir: &Path) -> Option<String> {
     lib.or(package).map(|name| name.replace('-', "_"))
 }
 
-fn find_registry_crate(registries: &[PathBuf], name: &str, version: &str) -> Option<PathBuf> {
-    registries
-        .iter()
-        .map(|registry| registry.join(format!("{name}-{version}")))
-        .find(|dir| dir.join("src").is_dir())
+/// True for the parts of a path in `tests/`, `examples/`, `benches/` or `build.rs` of a package.
+fn is_target_folder(parts: &[String]) -> bool {
+    matches!(
+        parts.first().map(String::as_str),
+        Some("benches" | "build.rs" | "examples" | "tests")
+    )
+}
+
+/// The file of `[lib] path` in the `Cargo.toml` of a package, when it is given.
+fn lib_path(dir: &Path) -> Option<PathBuf> {
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let mut section = "";
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        if section == "[lib]"
+            && let Some(path) = toml_string(line, "path")
+        {
+            return Some(dir.join(path));
+        }
+    }
+    None
 }
 
 /// The module path of the remaining parts of a file path.
@@ -181,27 +291,48 @@ fn modules(name: String, crate_root: PathBuf, lib: bool, rest: &[String]) -> Lay
     }
 }
 
-/// The packages of one `Cargo.lock`, found in the registry folders.
-fn read_lock(lock: &str, registries: &[PathBuf], result: &mut HashMap<String, PathBuf>) {
-    let mut name: Option<String> = None;
-    let mut version: Option<String> = None;
+/// The packages of one `Cargo.lock`.
+fn read_lock(lock: &str) -> Vec<LockPackage> {
+    let mut found = Vec::new();
+    let mut current: Option<LockPackage> = None;
+    let mut in_dependencies = false;
     for line in lock.lines().chain(std::iter::once("[[package]]")) {
         let line = line.trim();
-        if line == "[[package]]" {
-            if let (Some(n), Some(v)) = (name.take(), version.take())
-                && let Some(dir) = find_registry_crate(registries, &n, &v)
-            {
-                result.insert(crate_name(&dir).unwrap_or(n.replace('-', "_")), dir);
+        if line.starts_with('[') && !in_dependencies {
+            found.extend(current.take());
+            if line == "[[package]]" {
+                current = Some(LockPackage::default());
             }
             continue;
         }
+        let package = match current.as_mut() {
+            None => continue,
+            Some(package) => package,
+        };
+        if in_dependencies || line.starts_with("dependencies") {
+            let list = line
+                .trim_start_matches("dependencies")
+                .trim_start_matches([' ', '=']);
+            in_dependencies = !list.ends_with(']');
+            let entries = list.trim_matches(['[', ']', ',']).split(',');
+            package.dependencies.extend(
+                entries
+                    .map(|entry| entry.trim().trim_matches('"').to_string())
+                    .filter(|entry| !entry.is_empty()),
+            );
+            continue;
+        }
         if let Some(value) = toml_string(line, "name") {
-            name = Some(value);
+            package.name = value;
         }
         if let Some(value) = toml_string(line, "version") {
-            version = Some(value);
+            package.version = value;
+        }
+        if let Some(value) = toml_string(line, "source") {
+            package.registry = value.starts_with("registry+") || value.starts_with("sparse+");
         }
     }
+    found
 }
 
 /// The renamed dependencies of a `Cargo.toml`: `gtk = { package = "gtk4" }` gives `gtk`,
@@ -237,18 +368,6 @@ fn read_renames(manifest: &str) -> Vec<(String, String)> {
     found
 }
 
-/// The source folders of the Cargo registry: `$CARGO_HOME/registry/src/*`.
-fn registry_folders() -> Vec<PathBuf> {
-    let home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
-    let entries = match home.map(|home| fs::read_dir(home.join("registry").join("src"))) {
-        Some(Ok(entries)) => entries,
-        Some(Err(_)) | None => return Vec::new(),
-    };
-    entries.flatten().map(|entry| entry.path()).collect()
-}
-
 fn stem(path: &Path) -> String {
     path.file_stem()
         .map_or_default(|stem| stem.to_string_lossy().replace('-', "_"))
@@ -263,6 +382,14 @@ fn toml_string(line: &str, key: &str) -> Option<String> {
     let rest = line.strip_prefix(key)?.trim_start().strip_prefix('=')?;
     let value = rest.trim().strip_prefix('"')?;
     Some(value.split('"').next()?.to_string())
+}
+
+/// A version as numbers, to compare two versions: `1.10.0` is higher than `1.9.2`.
+fn version_key(version: &str) -> Vec<u64> {
+    version
+        .split(['.', '-', '+'])
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
 }
 
 #[cfg(test)]

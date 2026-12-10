@@ -19,7 +19,10 @@ All the code is in `crates/server/src`.
 ## A request
 
 1. `server.rs` converts the URI and the position to a path and a byte offset.
-2. `World::root_of` finds the root of the file. A file outside all roots makes a new root.
+2. `World::locate` finds the root and the index of the file. A file of a dependency uses the
+   index of the dependency and a root that uses it. When the editor opens a file outside all
+   roots and dependencies, `World::ensure_root` makes a new root: its project, or the file
+   alone.
 3. `Resolver::new` starts a resolver for this request. It has a parse cache, a depth guard
    (32), a step budget (200 000) and a memo of the module lookups.
 4. `query.rs` resolves the identifier at the offset.
@@ -36,13 +39,15 @@ All the code is in `crates/server/src`.
 index has its own interner: the names of two indexes compare as strings.
 
 A change to a file (`didChange`, or the file watcher) replaces the summary of this file only.
-The expansion of the macros called without arguments runs once, at build time.
+The index expands the macros called without arguments again after each change. Each call keeps
+its items in its own expansion file: a change removes them, then the expansion adds them again.
 
 ## Dependencies
 
 `World.deps` keeps the dependency indexes, shared by all the roots. `DepStore::id` indexes a
 dependency the first time that a path names its crate. It reads the `Cargo.lock` and
-`Cargo.toml` files of the root to find the packages and their renames.
+`Cargo.toml` files of the root to find the packages and their renames. A change to one of these
+files reads the dependencies of the root again.
 
 ## Tests
 

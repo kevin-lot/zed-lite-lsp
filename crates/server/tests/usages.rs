@@ -133,6 +133,21 @@ fn rename_of_an_inherent_function_leaves_the_trait_alone() {
 }
 
 #[test]
+fn rename_refuses_a_keyword() {
+    let fixture = Fixture::new("fn ki<ref>nd() {}");
+    let reference = fixture.case.reference.as_ref().unwrap();
+    for keyword in ["type", "fn", "self", "gen"] {
+        let result = zed_lite_lsp::query::rename(
+            &fixture.world,
+            &fixture.path(&reference.path),
+            reference.offset,
+            keyword,
+        );
+        assert!(result.is_err(), "{keyword} was accepted");
+    }
+}
+
+#[test]
 fn rename_refuses_a_name_that_is_not_an_identifier() {
     let fixture = Fixture::new("fn fo<ref>o() {}");
     let reference = fixture.case.reference.as_ref().unwrap();

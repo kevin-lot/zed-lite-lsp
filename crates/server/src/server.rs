@@ -117,8 +117,15 @@ impl State {
                     .extract::<DidChangeWatchedFilesParams>(DidChangeWatchedFiles::METHOD)
                 {
                     for change in p.changes {
-                        if let Some(path) = uri_to_path(&change.uri) {
-                            self.world.reload(&path);
+                        let path = match uri_to_path(&change.uri) {
+                            None => continue,
+                            Some(path) => path,
+                        };
+                        match path.file_name().and_then(|name| name.to_str()) {
+                            Some("Cargo.lock" | "Cargo.toml") => {
+                                self.world.reload_dependencies(&path);
+                            }
+                            _ => self.world.reload(&path),
                         }
                     }
                 }
@@ -174,17 +181,16 @@ impl State {
         // `WorkspaceEdit` asks for a map by `Uri`, and the server never changes a key.
         #[allow(clippy::mutable_key_type)]
         let mut changes = HashMap::new();
-        for loc in edits.into_values().flatten() {
-            for location in self.locations(vec![loc]) {
-                let edit = TextEdit {
-                    new_text: params.new_name.clone(),
-                    range: location.range,
-                };
-                changes
-                    .entry(location.uri)
-                    .or_insert_with(Vec::new)
-                    .push(edit);
-            }
+        // One call: `locations` reads each file once.
+        for location in self.locations(edits.into_values().flatten().collect()) {
+            let edit = TextEdit {
+                new_text: params.new_name.clone(),
+                range: location.range,
+            };
+            changes
+                .entry(location.uri)
+                .or_insert_with(Vec::new)
+                .push(edit);
         }
         Ok(WorkspaceEdit {
             changes: Some(changes),
@@ -331,14 +337,15 @@ fn params<T: DeserializeOwned>(request: Request) -> std::result::Result<T, Strin
     serde_json::from_value(request.params).map_err(|err| err.to_string())
 }
 
-/// Asks the client to tell the server about the `.rs` files that change on disk.
+/// Asks the client to tell the server about the Rust and Cargo files that change on disk.
 fn register_watcher(connection: &Connection) -> Result<()> {
-    let options = DidChangeWatchedFilesRegistrationOptions {
-        watchers: vec![FileSystemWatcher {
-            glob_pattern: GlobPattern::String("**/*.rs".to_string()),
+    let watchers = ["**/*.rs", "**/Cargo.lock", "**/Cargo.toml"]
+        .map(|glob| FileSystemWatcher {
+            glob_pattern: GlobPattern::String(glob.to_string()),
             kind: None,
-        }],
-    };
+        })
+        .to_vec();
+    let options = DidChangeWatchedFilesRegistrationOptions { watchers };
     let params = RegistrationParams {
         registrations: vec![Registration {
             id: "zed-lite-lsp-watcher".to_string(),

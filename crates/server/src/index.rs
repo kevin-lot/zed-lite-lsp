@@ -44,6 +44,8 @@ pub struct FileId(pub u32);
 
 #[derive(Debug)]
 pub struct FileInfo {
+    /// True for the items of a macro expansion: their places are in the file of the macro.
+    pub expansion: bool,
     pub module: ModId,
     /// The names of the file: the index removes them when the file changes.
     names: Vec<Name>,
@@ -60,6 +62,9 @@ pub struct ImplRef {
 }
 
 pub struct Index {
+    /// The macros called without arguments at item level. The index expands them again after
+    /// each change.
+    calls: Vec<Call>,
     crate_by_root: HashMap<PathBuf, u32>,
     pub crates: Vec<CrateInfo>,
     /// True for a dependency: no occurrences, no items in function bodies.
@@ -67,12 +72,12 @@ pub struct Index {
     decls: HashMap<Name, Vec<Decl>>,
     file_by_path: HashMap<PathBuf, FileId>,
     pub files: Vec<FileInfo>,
+    /// The expansion files of removed calls, used again by new calls.
+    free_files: Vec<FileId>,
     impls: HashMap<Name, Vec<ImplRef>>,
     interner: Interner,
     pub modules: Vec<Module>,
     occurrences: HashMap<Name, Vec<(FileId, u32)>>,
-    /// The macro calls to expand when the build ends.
-    pending_calls: Vec<(ModId, Name, FileId)>,
 }
 
 impl Index {
@@ -158,6 +163,8 @@ impl Index {
     pub fn remove_file(&mut self, path: &Path) {
         if let Some(file) = self.file(path) {
             self.forget(file);
+            self.drop_calls(file);
+            self.expand_calls();
         }
     }
 
@@ -182,10 +189,13 @@ impl Index {
     pub fn update_file(&mut self, path: &Path, text: String) {
         if let Some(file) = self.file(path) {
             self.forget(file);
+            self.drop_calls(file);
         }
         if let Some(summary) = summarize(path.to_path_buf(), text, self.declarations_only) {
             self.add(summary);
         }
+        // The file can hold a call or a macro of a call: all the expansions are made again.
+        self.expand_calls();
     }
 
     fn add(&mut self, summary: Summary) {
@@ -196,7 +206,13 @@ impl Index {
         for call in summary.calls {
             let call_module = self.child_path(module, &call.modules);
             let name = self.interner.intern(&call.name);
-            self.pending_calls.push((call_module, name, file));
+            let expansion = self.expansion_file(call_module);
+            self.calls.push(Call {
+                caller: file,
+                expansion,
+                module: call_module,
+                name,
+            });
         }
         for (start, end) in summary.occurrences {
             let text = summary.text.get(start as usize..end as usize).unwrap_or("");
@@ -309,12 +325,26 @@ impl Index {
         root
     }
 
+    /// Removes the calls of a file and their expansions.
+    fn drop_calls(&mut self, caller: FileId) {
+        let (dropped, kept): (Vec<Call>, Vec<Call>) = std::mem::take(&mut self.calls)
+            .into_iter()
+            .partition(|call| call.caller == caller);
+        self.calls = kept;
+        for call in dropped {
+            self.forget(call.expansion);
+            self.free_files.push(call.expansion);
+        }
+    }
+
     /// Indexes the body of each macro that a module calls without arguments: serde defines its
     /// items in `macro_rules! crate_root`, then calls `crate_root!();`.
     fn expand_calls(&mut self) {
-        for (module, name, file) in std::mem::take(&mut self.pending_calls) {
-            let crate_id = self.module(module).map(|info| info.crate_id);
-            let macros: Vec<Decl> = self.decls.get(&name).map_or_default(|decls| {
+        for at in 0..self.calls.len() {
+            let call = self.calls[at];
+            self.forget(call.expansion);
+            let crate_id = self.module(call.module).map(|info| info.crate_id);
+            let macros: Vec<Decl> = self.decls.get(&call.name).map_or_default(|decls| {
                 decls
                     .iter()
                     .copied()
@@ -327,7 +357,7 @@ impl Index {
             // A macro of the same file wins: serde has a second `crate_root` for docs.rs.
             let found = macros
                 .iter()
-                .find(|decl| decl.file == file)
+                .find(|decl| decl.file == call.caller)
                 .or_else(|| macros.first())
                 .copied();
             let decl = match found {
@@ -345,13 +375,31 @@ impl Index {
                 None => continue,
                 Some(items) => items,
             };
-            let mut names = self
-                .files
-                .get_mut(decl.file.0 as usize)
-                .map_or_default(|info| std::mem::take(&mut info.names));
-            self.add_items(decl.file, module, items, &mut names);
-            self.set_names(decl.file, names);
+            if let Some(info) = self.files.get_mut(call.expansion.0 as usize) {
+                info.path = path;
+            }
+            let mut names = Vec::new();
+            self.add_items(call.expansion, call.module, items, &mut names);
+            self.set_names(call.expansion, names);
         }
+    }
+
+    /// A file for the items of one expansion. A free one is used again.
+    fn expansion_file(&mut self, module: ModId) -> FileId {
+        if let Some(file) = self.free_files.pop() {
+            if let Some(info) = self.files.get_mut(file.0 as usize) {
+                info.module = module;
+            }
+            return file;
+        }
+        let file = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        self.files.push(FileInfo {
+            expansion: true,
+            module,
+            names: Vec::new(),
+            path: PathBuf::new(),
+        });
+        file
     }
 
     fn file_id(&mut self, path: &Path, module: ModId) -> FileId {
@@ -363,6 +411,7 @@ impl Index {
         }
         let file = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
         self.files.push(FileInfo {
+            expansion: false,
             module,
             names: Vec::new(),
             path: path.to_path_buf(),
@@ -401,17 +450,18 @@ impl Index {
 
     fn new(declarations_only: bool) -> Index {
         Index {
+            calls: Vec::new(),
             crate_by_root: HashMap::new(),
             crates: Vec::new(),
             decls: HashMap::new(),
             declarations_only,
             file_by_path: HashMap::new(),
             files: Vec::new(),
+            free_files: Vec::new(),
             impls: HashMap::new(),
             interner: Interner::default(),
             modules: Vec::new(),
             occurrences: HashMap::new(),
-            pending_calls: Vec::new(),
         }
     }
 
@@ -498,6 +548,16 @@ pub struct Use {
 }
 
 /// The state of the walk that collects the declarations of a file.
+/// A call to a macro without arguments, at item level.
+#[derive(Clone, Copy)]
+struct Call {
+    caller: FileId,
+    /// The file that holds the items of the expansion.
+    expansion: FileId,
+    module: ModId,
+    name: Name,
+}
+
 struct Collect<'a> {
     calls: Vec<RawCall>,
     decls: Vec<RawDecl>,

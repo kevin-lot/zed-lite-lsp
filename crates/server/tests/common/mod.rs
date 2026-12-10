@@ -91,6 +91,49 @@ pub struct Mark {
     pub path: PathBuf,
 }
 
+/// A project with a registry: `files` are `(path, text)`, from the temporary folder.
+pub struct Project {
+    pub dir: tempfile::TempDir,
+    pub world: World,
+}
+
+impl Project {
+    /// The targets of the name at the end of `needle` in a file, as `folder/file:line`.
+    pub fn definition(&self, file: &str, needle: &str) -> Vec<String> {
+        let path = self.path(file);
+        let text = fs::read_to_string(&path).unwrap();
+        let offset = text.find(needle).unwrap() + needle.len() - 1;
+        query::definition(&self.world, &path, offset)
+            .iter()
+            .map(|loc| {
+                let relative = loc.path.strip_prefix(self.dir.path()).unwrap();
+                let parts: Vec<_> = relative.iter().map(|p| p.to_string_lossy()).collect();
+                parts[parts.len() - 3..].join("/")
+            })
+            .collect()
+    }
+
+    pub fn new(files: &[(&str, &str)]) -> Project {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let full = dir.path().join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+        fs::create_dir_all(dir.path().join("project/.git")).unwrap();
+        let mut world = World {
+            registries: vec![dir.path().join("registry/index")],
+            ..World::default()
+        };
+        world.add_root(&dir.path().join("project"));
+        Project { dir, world }
+    }
+
+    pub fn path(&self, file: &str) -> PathBuf {
+        self.dir.path().join(file)
+    }
+}
+
 /// The targets of the name at the end of `needle` in a file, as `file:name`.
 pub fn definition(fixture: &Fixture, file: &str, needle: &str) -> Vec<String> {
     let path = fixture.path(Path::new(file));

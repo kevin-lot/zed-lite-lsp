@@ -123,9 +123,8 @@ impl<'w> Resolver<'w> {
         Some(Ctx { file, parsed, src })
     }
 
-    /// The parse of a file of the root of the request.
-    pub fn ctx_of_path(&self, path: &Path) -> Option<Ctx> {
-        let src = Src::Root(self.root);
+    /// The parse of a file of an index: the root of the request, or a dependency.
+    pub fn ctx_of_path(&self, src: Src, path: &Path) -> Option<Ctx> {
         let file = self.world.index(src)?.file(path)?;
         self.ctx(src, file)
     }
@@ -163,7 +162,10 @@ impl<'w> Resolver<'w> {
     /// The file of a module that is a file, not an inline `mod m { … }`.
     pub fn module_file(&self, src: Src, module: ModId) -> Option<FileId> {
         let index = self.world.index(src)?;
-        let position = index.files.iter().position(|info| info.module == module)?;
+        let position = index
+            .files
+            .iter()
+            .position(|info| info.module == module && !info.expansion)?;
         u32::try_from(position).ok().map(FileId)
     }
 

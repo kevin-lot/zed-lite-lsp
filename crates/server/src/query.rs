@@ -6,6 +6,15 @@ use std::path::{Path, PathBuf};
 use crate::resolve::{self, Def, Res, Resolver};
 use crate::world::{Src, World};
 
+/// The strict and the reserved keywords of Rust 2024: a rename to one of them breaks the code.
+const KEYWORDS: [&str; 52] = [
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
 /// A range of a file, in bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loc {
@@ -16,12 +25,12 @@ pub struct Loc {
 
 /// The targets of the name at an offset.
 pub fn definition(world: &World, path: &Path, offset: usize) -> Vec<Loc> {
-    let root = match world.root_of(path) {
+    let (root, src) = match world.locate(path) {
         None => return Vec::new(),
-        Some(root) => root,
+        Some(found) => found,
     };
     let resolver = Resolver::new(world, root);
-    let ctx = match resolver.ctx_of_path(path) {
+    let ctx = match resolver.ctx_of_path(src, path) {
         None => return Vec::new(),
         Some(ctx) => ctx,
     };
@@ -69,9 +78,9 @@ pub fn definition(world: &World, path: &Path, offset: usize) -> Vec<Loc> {
 
 /// The range of the name that a rename would change, when the name can be renamed.
 pub fn prepare_rename(world: &World, path: &Path, offset: usize) -> Option<Loc> {
-    let root = world.root_of(path)?;
+    let (root, src) = world.locate(path)?;
     let resolver = Resolver::new(world, root);
-    let ctx = resolver.ctx_of_path(path)?;
+    let ctx = resolver.ctx_of_path(src, path)?;
     let node = resolve::ident_at(&ctx.parsed, offset)?;
     let targets = resolver.resolve_node(&ctx, node);
     renamable(&resolver, &targets).then(|| Loc {
@@ -88,12 +97,12 @@ pub fn references(
     offset: usize,
     include_declaration: bool,
 ) -> Vec<Loc> {
-    let root = match world.root_of(path) {
+    let (root, src) = match world.locate(path) {
         None => return Vec::new(),
-        Some(root) => root,
+        Some(found) => found,
     };
     let resolver = Resolver::new(world, root);
-    let ctx = match resolver.ctx_of_path(path) {
+    let ctx = match resolver.ctx_of_path(src, path) {
         None => return Vec::new(),
         Some(ctx) => ctx,
     };
@@ -115,10 +124,10 @@ pub fn rename(
     if !is_identifier(new_name) {
         return Err(format!("`{new_name}` is not a Rust identifier"));
     }
-    let root = world.root_of(path).ok_or("the file is not in a root")?;
+    let (root, src) = world.locate(path).ok_or("the file is not in a root")?;
     let resolver = Resolver::new(world, root);
     let ctx = resolver
-        .ctx_of_path(path)
+        .ctx_of_path(src, path)
         .ok_or("the file is not indexed")?;
     let node = resolve::ident_at(&ctx.parsed, offset).ok_or("no name at the cursor")?;
     let targets = resolver.resolve_node(&ctx, node);
@@ -144,10 +153,14 @@ fn def_name(resolver: &Resolver<'_>, def: Def) -> Option<String> {
     Some(text.to_string())
 }
 
+/// True for a name that Rust accepts as an identifier: not a keyword, not `_`.
 fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c == '_' || c.is_alphabetic());
-    first_ok && chars.all(|c| c == '_' || c.is_alphanumeric()) && name != "_"
+    first_ok
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
+        && name != "_"
+        && !KEYWORDS.contains(&name)
 }
 
 fn location(world: &World, def: Def) -> Option<Loc> {
