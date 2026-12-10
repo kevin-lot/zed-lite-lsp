@@ -13,6 +13,34 @@ use zed_lite_lsp::query;
 const LOCK_HEAD: &str = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
 
 #[test]
+fn a_crlf_file_of_a_dependency_still_gives_answers() {
+    let lock = format!("{LOCK_HEAD}{}", registry_package("dep", "1.0.0"));
+    let mut project = Project::new(&[
+        ("project/Cargo.lock", &lock),
+        ("project/src/lib.rs", "use dep::Api;\n"),
+        (
+            "registry/index/dep-1.0.0/Cargo.toml",
+            "[package]\nname = \"dep\"\n",
+        ),
+        (
+            "registry/index/dep-1.0.0/src/lib.rs",
+            "mod api;\r\npub use api::Api;\r\n",
+        ),
+        ("registry/index/dep-1.0.0/src/api.rs", "pub struct Api;\n"),
+    ]);
+    project.definition("project/src/lib.rs", "dep::Api");
+    let lib = project.path("registry/index/dep-1.0.0/src/lib.rs");
+    // The editor sends LF line ends.
+    project
+        .world
+        .open(&lib, "mod api;\npub use api::Api;\n".to_string());
+    assert_eq!(
+        project.definition("registry/index/dep-1.0.0/src/lib.rs", "pub use api::Api"),
+        ["dep-1.0.0/src/api.rs"]
+    );
+}
+
+#[test]
 fn a_dependency_added_later_resolves_after_a_reload() {
     let mut project = Project::new(&[
         ("project/Cargo.lock", LOCK_HEAD),

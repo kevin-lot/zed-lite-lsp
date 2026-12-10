@@ -161,7 +161,9 @@ impl World {
         let root = match self.ensure_root(path) {
             None => {
                 self.dirty_deps.remove(path);
-                if !std::fs::read_to_string(path).is_ok_and(|disk| disk == text) {
+                let same = std::fs::read_to_string(path)
+                    .is_ok_and(|disk| normalized(&disk) == normalized(&text));
+                if !same {
                     self.dirty_deps.insert(path.to_path_buf());
                 }
                 return;
@@ -251,6 +253,11 @@ impl Default for World {
             roots: Vec::new(),
         }
     }
+}
+
+/// A text without a BOM and with LF line ends: the editor can change both.
+fn normalized(text: &str) -> String {
+    text.trim_start_matches('\u{feff}').replace("\r\n", "\n")
 }
 
 /// The text of a file: the open document, or the file on disk.
