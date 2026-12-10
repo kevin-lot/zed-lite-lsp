@@ -168,7 +168,8 @@ impl Index {
 
     /// Removes a file that is gone. `texts` gives the text of the other files.
     pub fn remove_file(&mut self, path: &Path, texts: &Texts<'_>) {
-        let file = match self.file_by_path.remove(path) {
+        // The path keeps its id: the file can come back, with the same id.
+        let file = match self.file(path) {
             None => return,
             Some(file) => file,
         };
@@ -444,6 +445,7 @@ impl Index {
         if let Some(file) = self.file(path) {
             if let Some(info) = self.files.get_mut(file.0 as usize) {
                 info.module = module;
+                info.removed = false;
             }
             return file;
         }

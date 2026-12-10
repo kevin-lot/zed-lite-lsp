@@ -150,11 +150,13 @@ impl World {
 
     /// Opens or changes a document.
     pub fn open(&mut self, path: &Path, text: String) {
-        let root = self.ensure_root(path);
+        // A file of a dependency keeps the text on disk: its index comes from the disk.
+        let root = match self.ensure_root(path) {
+            None => return,
+            Some(root) => root,
+        };
         self.overlays.insert(path.to_path_buf(), text.clone());
-        if let Some(root) = root {
-            self.update(root, path, Some(text));
-        }
+        self.update(root, path, Some(text));
     }
 
     /// Indexes a file again from the disk, or removes it when it is gone.

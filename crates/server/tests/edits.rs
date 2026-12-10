@@ -36,6 +36,24 @@ fn a_deleted_module_file_is_no_target() {
 }
 
 #[test]
+fn a_file_deleted_then_created_keeps_its_id() {
+    let mut fixture = Fixture::new("//- src/lib.rs\nmod util;\n//- src/util.rs\npub fn f() {}");
+    let util = fixture.path(Path::new("src/util.rs"));
+    let files = fixture.world.index(Src::Root(0)).unwrap().stats().files;
+    for _ in 0..5 {
+        std::fs::remove_file(&util).unwrap();
+        fixture.world.reload(&util);
+        std::fs::write(&util, "pub fn f() {}").unwrap();
+        fixture.world.reload(&util);
+    }
+    assert_eq!(
+        fixture.world.index(Src::Root(0)).unwrap().stats().files,
+        files
+    );
+    assert_eq!(definition(&fixture, "src/lib.rs", "mod util"), ["util.rs:"]);
+}
+
+#[test]
 fn an_unsaved_change_above_the_macro_keeps_the_expansion_in_place() {
     let mut fixture = Fixture::new(MACRO_CALL);
     let items = fixture.path(Path::new("src/items.rs"));
