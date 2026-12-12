@@ -11,6 +11,8 @@ engine:
   id: claude
   model: claude-sonnet-5-5
 env:
+  # A long check stays in the foreground: the agent waits for its result.
+  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
   # mise installs the tools from mise.lock: the URLs and the checksums are in it.
   MISE_LOCKED: "1"
   # mise reads the versions from the GitHub API: the firewall blocks the cache of mise
@@ -28,7 +30,7 @@ network:
     - github
     - rust
 on:
-  # Each Monday at 09:51 UTC: gh aw spreads the time between repositories.
+  # Each Monday: gh aw spreads the time between repositories.
   schedule: weekly on monday
   workflow_dispatch:
 permissions:
@@ -65,7 +67,7 @@ steps:
   - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
   # The coding rules, in a file that the agent reads.
   - name: Coding rules
-    run: mise run prompt apply-guidelines --output /tmp/gh-aw/agent/apply-guidelines.md
+    run: mise run hardening:prompt apply-guidelines --save-prompt /tmp/gh-aw/agent/apply-guidelines.md
 timeout-minutes: 60
 tools:
   # Claude Code's syntax; gh-aw adds the git commands that a pull request needs.
@@ -79,6 +81,8 @@ tools:
     - "mise run check"
     - "mise run hardening:check-code"
   edit:
+  # The time limit of a command, in seconds. The default is 60: too short for the check.
+  timeout: 1800
 ---
 
 # Update the Rust dependencies
@@ -125,10 +129,11 @@ its parts one at a time.
 5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
    (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
    `mise run check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
-   Do not add an accepted advisory.
+   Do not add an accepted advisory. Do not change an `effectiveUntil` date.
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the
-   reason, and each advisory that has no fix.
+   reason, and each advisory that has no fix. If the `effectiveUntil` date of an accepted
+   advisory is past, start the text with the title "Advisories to review" and list them.
    - If the pull request of step 1 is open, push your commits to it, and add the text to the end
      of its body.
    - Else, create a pull request from the branch `deps/github-agentic-workflow`, with the text
