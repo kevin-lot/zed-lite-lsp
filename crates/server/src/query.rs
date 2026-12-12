@@ -127,7 +127,8 @@ pub fn references(
 ///
 /// # Errors
 ///
-/// When the new name is not an identifier, or when the name at the offset cannot be renamed.
+/// When the new name is not an identifier, when the name at the offset cannot be renamed, or when
+/// the request uses its budget before the last usage.
 pub fn rename(
     world: &World,
     path: &Path,
@@ -159,8 +160,12 @@ pub fn rename(
             "this name cannot be renamed: it is outside the project, or a module file".to_owned(),
         );
     }
+    let found = usages(&resolver, &targets, true);
+    if resolver.exhausted() {
+        return Err("this name has too many usages: the rename would not be complete".to_owned());
+    }
     let mut edits: BTreeMap<PathBuf, Vec<Loc>> = BTreeMap::new();
-    for loc in usages(&resolver, &targets, true) {
+    for loc in found {
         edits.entry(loc.path.clone()).or_default().push(loc);
     }
     return Ok(edits);

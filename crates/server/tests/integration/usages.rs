@@ -1,6 +1,8 @@
 //! Find Usages and rename. The cases come from `RsFindUsagesTest`, `RsRenameTest` and
 //! `RsInheritanceTest` of Lite. `<ref>` marks the cursor.
 
+use std::fmt::Write as _;
+
 use zed_lite_lsp::query;
 
 use crate::common::{Fixture, text_of};
@@ -22,6 +24,19 @@ fn impls_after(code: &str) -> String {
         .replace("run", "start")
         .replace("Other { fn start", "Other { fn run")
         .replace("o.start", "o.run");
+}
+
+#[test]
+fn in_a_cycle_of_globs_each_usage_is_found() {
+    let fixture = Fixture::new(
+        "//- src/lib.rs\nmod a; mod b; mod c; pub use a::*; pub use b::*; pub use c::*; fn f(_: Thing) {}\n//- src/a.rs\nuse super::*; fn g(_: Thing) {}\n//- src/b.rs\nuse super::*; fn h(_: Thing) {}\n//- src/c.rs\npub struct <ref>Thing;",
+    );
+    let files: Vec<String> = fixture
+        .usages()
+        .iter()
+        .map(|usage| return usage.split(':').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(files, ["a.rs", "b.rs", "lib.rs"]);
 }
 
 #[test]
@@ -129,6 +144,21 @@ fn rename_of_an_inherent_function_leaves_the_trait_alone() {
         text_of(&Fixture::new(code).renamed("go"), "src/lib.rs"),
         expected
     );
+}
+
+/// A rename that stops at the budget of steps would change only a part of the usages.
+#[test]
+fn rename_past_the_budget_is_refused() {
+    let calls = ".next()".repeat(10);
+    let mut code = "struct S; impl S { fn ne<ref>xt(&self) -> S { S } }\n".to_owned();
+    for number in 0..2_000_u32 {
+        writeln!(code, "fn f{number}(s: S) {{ s{calls}; }}").unwrap();
+    }
+    let fixture = Fixture::new(&code);
+    let reference = fixture.case.reference.as_ref().unwrap();
+    let path = fixture.path(&reference.path);
+    let result = query::rename(&fixture.world, &path, reference.offset, "follow");
+    result.unwrap_err();
 }
 
 #[test]

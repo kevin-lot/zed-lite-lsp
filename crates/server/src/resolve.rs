@@ -180,6 +180,11 @@ impl<'world> Resolver<'world> {
         }
     }
 
+    /// True when the request used its budget: names that resolve can have no target.
+    pub const fn exhausted(&self) -> bool {
+        return self.steps.get() >= MAX_STEPS;
+    }
+
     /// The child module that a `mod name;` item declares.
     pub fn mod_item_target(&self, ctx: &Ctx, name: Node<'_>) -> Option<Res> {
         let module = match self.module_at(ctx, name) {
@@ -947,19 +952,30 @@ impl<'world> Resolver<'world> {
 
     /// A name in a module: its items, then its `use` items, then its globs.
     /// Each pair of a module and a name is computed once in a request. A pair that is in
-    /// progress gives nothing: it stops the cycles of globs.
+    /// progress gives nothing: it stops the cycles of `use` paths.
     fn lookup_in_module(&self, src: Src, module: ModId, name: &str) -> Vec<Res> {
         let key = (src, module, name.to_owned());
         if let Some(done) = self.lookups.borrow().get(&key) {
             return done.clone().unwrap_or_default();
         }
         self.lookups.borrow_mut().insert(key.clone(), None);
-        let found = self.lookup_in_module_once(src, module, name);
+        let found = self.lookup_through_globs(src, module, name, &mut HashSet::new());
         self.lookups.borrow_mut().insert(key, Some(found.clone()));
         return found;
     }
 
-    fn lookup_in_module_once(&self, src: Src, module: ModId, name: &str) -> Vec<Res> {
+    /// The walk of a lookup through the globs. `seen` has the modules of the walk: a cycle of
+    /// globs stops there. Only the full walk is kept: a part of a cycle misses names.
+    fn lookup_through_globs(
+        &self,
+        src: Src,
+        module: ModId,
+        name: &str,
+        seen: &mut HashSet<(Src, ModId)>,
+    ) -> Vec<Res> {
+        if !seen.insert((src, module)) {
+            return Vec::new();
+        }
         let _guard = match self.guard() {
             None => return Vec::new(),
             Some(guard) => guard,
@@ -1024,7 +1040,12 @@ impl<'world> Resolver<'world> {
             for target in self.resolve_segments(src, module, &path) {
                 match target {
                     Res::Module(target_src, target_module) => {
-                        found.extend(self.lookup_in_module(target_src, target_module, name));
+                        found.extend(self.lookup_through_globs(
+                            target_src,
+                            target_module,
+                            name,
+                            seen,
+                        ));
                     }
                     Res::Item(_, decl) if decl.kind == Kind::Enum => {
                         found.extend(self.variants(target, name));
