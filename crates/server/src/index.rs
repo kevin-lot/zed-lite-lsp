@@ -1084,7 +1084,8 @@ fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
     collect(tree.root_node(), &mut inner);
     let known: Vec<u32> = inner.decls.iter().map(|decl| return decl.start).collect();
     for (keyword, name) in keyword_names(tree_node) {
-        if !known.contains(&to_u32(name.start_byte())) {
+        let name_start = to_u32(name.start_byte()).saturating_add(ctx.shift);
+        if !known.contains(&name_start) {
             ctx.push(name, keyword, ctx.owner.clone(), None);
         }
     }
