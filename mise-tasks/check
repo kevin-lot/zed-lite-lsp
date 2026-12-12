@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-#MISE description="Format, order, lint and test the server and the Zed extension"
+#MISE description="Check the server and the Zed extension as the CI does: workflows, shell, format, coding rules, clippy, tests"
 set -o errexit -o nounset -o pipefail
 
+actionlint
+zizmor --offline .github/workflows
 shellcheck mise-tasks/*
 shfmt --diff mise-tasks/*
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path extension/Cargo.toml
-# The rules of Hardening, with the order of the Rust code.
-if [[ ! -d tools/hardening/tasks-rust ]]; then
-  echo "check: run: git submodule update --init" >&2
-  exit 1
-fi
-mise run hardening:check
+mise run hardening:check-code
 cargo clippy --all-targets --locked -- --deny warnings
 cargo test --locked --workspace
 # The extension is a WebAssembly component: Zed loads it.
-cargo clippy --manifest-path extension/Cargo.toml --target wasm32-wasip2 -- --deny warnings
+cargo clippy --locked --manifest-path extension/Cargo.toml --target wasm32-wasip2 -- --deny warnings

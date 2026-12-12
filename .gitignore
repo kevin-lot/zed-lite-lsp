@@ -6,7 +6,3 @@
 *.local
 *.local.*
 .memory/
-
-# >>> hardening
-.claude/skills/hardening
-# <<< hardening

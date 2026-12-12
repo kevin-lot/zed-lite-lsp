@@ -1,0 +1,5 @@
+rules:
+  # gh aw generates this file and its pinned `npm install` of Claude Code.
+  adhoc-packages:
+    ignore:
+      - dependencies-github-agentic-workflow.lock.yml
