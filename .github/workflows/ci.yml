@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 jobs:
-  # A new advisory makes the CI red: update the crate.
+  # A new advisory makes the CI red: update the crate, or accept the advisory in osv-scanner.toml.
   audit:
     runs-on: ubuntu-latest
     steps:
