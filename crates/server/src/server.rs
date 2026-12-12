@@ -10,15 +10,13 @@ use std::time::Instant;
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
-    Notification as _,
+    Notification as NotificationKind,
 };
 use lsp_types::request::{
     GotoDefinition, PrepareRenameRequest, References, RegisterCapability, Rename, Request as _,
 };
 use lsp_types::{
-    DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, FileSystemWatcher, GlobPattern, GotoDefinitionParams,
+    DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, GlobPattern, GotoDefinitionParams,
     GotoDefinitionResponse, InitializeParams, Location, OneOf, PositionEncodingKind, Range,
     ReferenceParams, Registration, RegistrationParams, RenameOptions, RenameParams,
     ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
@@ -125,9 +123,7 @@ impl State {
     fn notify(&mut self, notification: Notification) {
         match notification.method.as_str() {
             DidChangeTextDocument::METHOD => {
-                if let Ok(changed) = notification
-                    .extract::<DidChangeTextDocumentParams>(DidChangeTextDocument::METHOD)
-                {
+                if let Some(changed) = read::<DidChangeTextDocument>(notification) {
                     let text = changed
                         .content_changes
                         .into_iter()
@@ -141,34 +137,30 @@ impl State {
                 }
             }
             DidChangeWatchedFiles::METHOD => {
-                if let Ok(changed) = notification
-                    .extract::<DidChangeWatchedFilesParams>(DidChangeWatchedFiles::METHOD)
+                for change in read::<DidChangeWatchedFiles>(notification)
+                    .map_or_default(|changed| return changed.changes)
                 {
-                    for change in changed.changes {
-                        let path = match uri_to_path(&change.uri) {
-                            None => continue,
-                            Some(path) => path,
-                        };
-                        match path.file_name().and_then(|name| return name.to_str()) {
-                            Some("Cargo.lock" | "Cargo.toml") => {
-                                self.world.reload_dependencies(&path);
-                            }
-                            _ => self.world.reload(&path),
+                    let path = match uri_to_path(&change.uri) {
+                        None => continue,
+                        Some(path) => path,
+                    };
+                    match path.file_name().and_then(|name| return name.to_str()) {
+                        Some("Cargo.lock" | "Cargo.toml") => {
+                            self.world.reload_dependencies(&path);
                         }
+                        _ => self.world.reload(&path),
                     }
                 }
             }
             DidCloseTextDocument::METHOD => {
-                if let Ok(document) =
-                    notification.extract::<DidCloseTextDocumentParams>(DidCloseTextDocument::METHOD)
+                if let Some(document) = read::<DidCloseTextDocument>(notification)
                     && let Some(path) = uri_to_path(&document.text_document.uri)
                 {
                     self.world.close(&path);
                 }
             }
             DidOpenTextDocument::METHOD => {
-                if let Ok(document) =
-                    notification.extract::<DidOpenTextDocumentParams>(DidOpenTextDocument::METHOD)
+                if let Some(document) = read::<DidOpenTextDocument>(notification)
                     && let Some(path) = uri_to_path(&document.text_document.uri)
                 {
                     self.world.open(&path, document.text_document.text);
@@ -405,6 +397,10 @@ fn error(id: RequestId, code: i32, message: String) -> Response {
 
 /// The byte of two hexadecimal digits.
 fn hex_byte(digits: &[u8]) -> Option<u8> {
+    // `from_str_radix` also accepts a sign.
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
     let text = match str::from_utf8(digits) {
         Err(_) => return None,
         Ok(text) => text,
@@ -417,6 +413,21 @@ where
     T: DeserializeOwned,
 {
     return serde_json::from_value(request.params).map_err(|err| return err.to_string());
+}
+
+/// The parameters of a notification. The protocol has no answer to a notification: the reason why
+/// the server ignores one goes to the log.
+fn read<N>(notification: Notification) -> Option<N::Params>
+where
+    N: NotificationKind,
+{
+    match notification.extract(N::METHOD) {
+        Err(error) => {
+            console::error(&format!("zed-lite-lsp: notification ignored: {error}"));
+            return None;
+        }
+        Ok(params) => return Some(params),
+    }
 }
 
 /// Asks the client to tell the server about the Rust and Cargo files that change on disk.
@@ -464,6 +475,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_invalid_notification_has_no_parameters() {
+        let close = |params: Value| {
+            let method = DidCloseTextDocument::METHOD.to_owned();
+            return read::<DidCloseTextDocument>(Notification { method, params });
+        };
+        assert!(close(json!({})).is_none());
+        assert!(close(json!({ "textDocument": { "uri": "file:///a.rs" } })).is_some());
+    }
+
+    #[test]
     fn errors_have_the_codes_of_the_protocol() {
         let state = State {
             utf8: true,
@@ -489,6 +510,7 @@ mod tests {
         assert_eq!(uri_to_path(&uri).unwrap(), Path::new("/a\u{e9}b"));
         assert_eq!(hex_byte(b"C3"), Some(0xC3));
         assert_eq!(hex_byte(b"zz"), None);
+        assert_eq!(hex_byte(b"+A"), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::thread;
 
 use tree_sitter::Node;
 
+use crate::console;
 use crate::layout::{self, Layout};
 use crate::offset::{to_u32, to_usize};
 use crate::parse;
@@ -96,7 +97,15 @@ impl Index {
             }
             return handles
                 .into_iter()
-                .filter_map(|handle| return handle.join().ok())
+                .filter_map(|handle| match handle.join() {
+                    Err(_) => {
+                        console::error(
+                            "zed-lite-lsp: an indexing thread failed: its files are not indexed",
+                        );
+                        return None;
+                    }
+                    Ok(summaries) => return Some(summaries),
+                })
                 .collect();
         });
         for summary in summaries.into_iter().flatten() {
