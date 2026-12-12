@@ -1,11 +1,9 @@
 //! Find Usages and rename. The cases come from `RsFindUsagesTest`, `RsRenameTest` and
 //! `RsInheritanceTest` of Lite. `<ref>` marks the cursor.
 
-// In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
-#[cfg(test)]
-mod common;
+use zed_lite_lsp::query;
 
-use common::{Fixture, text_of};
+use crate::common::{Fixture, text_of};
 
 const API: &str = "pub trait Api { fn run(&self); }\npub fn g<T: Api>(t: T) { t.run(); }";
 
@@ -20,9 +18,10 @@ fn f(a: A, b: B<u8>, o: Other, d: &dyn Api) { a.run(); b.run(); o.run(); d.run()
 
 /// The implementations after a rename of `run` to `start`: `Other::run` is inherent.
 fn impls_after(code: &str) -> String {
-    code.replace("run", "start")
+    return code
+        .replace("run", "start")
         .replace("Other { fn start", "Other { fn run")
-        .replace("o.start", "o.run")
+        .replace("o.start", "o.run");
 }
 
 #[test]
@@ -39,7 +38,7 @@ fn project_scope_finds_every_usage() {
     let files: Vec<String> = fixture
         .usages()
         .iter()
-        .map(|usage| usage.split(':').next().unwrap().to_string())
+        .map(|usage| return usage.split(':').next().unwrap().to_owned())
         .collect();
     assert_eq!(files, ["a.rs", "a.rs", "b.rs"]);
 }
@@ -71,9 +70,9 @@ fn rename_field_through_method_access() {
 
 #[test]
 fn rename_from_an_implementation_renames_the_trait_and_the_other_implementations() {
-    let at = IMPLS.find("fn run").unwrap();
-    let at = IMPLS[at + 1..].find("fn run").unwrap() + at + 1 + 4;
-    let marked = format!("{}<ref>{}", &IMPLS[..at], &IMPLS[at..]);
+    let (at, _) = IMPLS.match_indices("run").nth(1).unwrap();
+    let (before, after) = IMPLS.split_at(at);
+    let marked = format!("{before}<ref>{after}");
     let fixture = Fixture::new(&format!(
         "//- src/lib.rs\nmod api; mod imp;\n//- src/api.rs\n{API}\n//- src/imp.rs\n{marked}"
     ));
@@ -137,7 +136,7 @@ fn rename_refuses_a_keyword() {
     let fixture = Fixture::new("fn ki<ref>nd() {}");
     let reference = fixture.case.reference.as_ref().unwrap();
     for keyword in ["type", "fn", "self", "gen"] {
-        let result = zed_lite_lsp::query::rename(
+        let result = query::rename(
             &fixture.world,
             &fixture.path(&reference.path),
             reference.offset,
@@ -151,11 +150,11 @@ fn rename_refuses_a_keyword() {
 fn rename_refuses_a_name_that_is_not_an_identifier() {
     let fixture = Fixture::new("fn fo<ref>o() {}");
     let reference = fixture.case.reference.as_ref().unwrap();
-    let result = zed_lite_lsp::query::rename(
+    let result = query::rename(
         &fixture.world,
         &fixture.path(&reference.path),
         reference.offset,
         "a-b",
     );
-    assert!(result.is_err());
+    result.unwrap_err();
 }

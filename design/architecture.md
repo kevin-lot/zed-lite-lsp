@@ -15,6 +15,8 @@ All the code is in `crates/server/src`.
 | `query.rs` | Definition, references, rename, built on the resolver. |
 | `parse.rs` | The tree-sitter parser, one for each thread. |
 | `line_index.rs` | Offsets to LSP positions, in UTF-8 or UTF-16. |
+| `offset.rs` | The conversion between `usize` and the `u32` offsets and ids of the index. |
+| `console.rs` | The output on the terminal. |
 
 ## A request
 
@@ -51,11 +53,13 @@ files reads the dependencies of the root again.
 
 ## Tests
 
+The tests are one binary, in `crates/server/tests/integration`. `common.rs` has their helpers.
+
 | Test | What it checks |
 |---|---|
-| `tests/resolve.rs` | The `.case` files of `tests/data/resolve/`: a `<ref>` must resolve to the `<def>`. Most come from `RsResolveTest` of Lite. |
-| `tests/usages.rs` | Find References and Rename, from `RsFindUsagesTest` and `RsRenameTest` of Lite. |
-| `tests/playground.rs` | The playground of Lite (`tests/data/playground.case`). |
-| `tests/lsp.rs` | The server over an in-memory connection. |
+| `resolve.rs` | The `.case` files of `tests/data/resolve/`: a `<ref>` must resolve to the `<def>`. Most come from `RsResolveTest` of Lite. |
+| `usages.rs` | Find References and Rename, from `RsFindUsagesTest` and `RsRenameTest` of Lite. |
+| `playground.rs` | The playground of Lite (`tests/data/playground.case`). |
+| `lsp.rs` | The server over an in-memory connection. |
 
 The test data uses `.case` files and not `.rs` files: the markers are not valid Rust.

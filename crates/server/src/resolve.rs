@@ -11,6 +11,7 @@ use std::rc::Rc;
 use tree_sitter::Node;
 
 use crate::index::{self, Decl, FileId, ImplRef, Kind, ModId};
+use crate::offset::{to_u32, to_usize};
 use crate::parse::{self, Parsed};
 use crate::world::{Src, World};
 
@@ -55,6 +56,13 @@ const PATTERNS: &[&str] = &[
 /// The module lookups of a request, by module and name.
 type Lookups = HashMap<(Src, ModId, String), Option<Vec<Res>>>;
 
+/// A struct, an enum or a union, with its generic arguments.
+#[derive(Clone, Debug)]
+pub struct Adt {
+    pub args: Vec<Ty>,
+    pub item: (Src, Decl),
+}
+
 /// A file of an index, parsed for one request.
 #[derive(Clone)]
 pub struct Ctx {
@@ -83,26 +91,26 @@ pub enum Res {
 
 impl Res {
     #[must_use]
-    pub fn src(&self) -> Src {
+    pub const fn src(&self) -> Src {
         match self {
-            Res::Item(src, _) | Res::Module(src, _) => *src,
-            Res::Local(def) => def.src,
+            Self::Item(src, _) | Self::Module(src, _) => return *src,
+            Self::Local(def) => return def.src,
         }
     }
 }
 
-pub struct Resolver<'w> {
+pub struct Resolver<'world> {
     cache: RefCell<HashMap<(Src, FileId), Rc<Parsed>>>,
     depth: Cell<u32>,
     /// The results of the module lookups of the request. `None` while one is in progress.
     lookups: RefCell<Lookups>,
-    pub root: u32,
+    root: u32,
     /// The steps of the request: each guard counts one.
     steps: Cell<u32>,
-    pub world: &'w World,
+    world: &'world World,
 }
 
-impl<'w> Resolver<'w> {
+impl<'world> Resolver<'world> {
     /// The parse of a file of an index.
     pub fn ctx(&self, src: Src, file: FileId) -> Option<Ctx> {
         if let Some(parsed) = self.cache.borrow().get(&(src, file)) {
@@ -112,82 +120,115 @@ impl<'w> Resolver<'w> {
                 src,
             });
         }
-        let index = self.world.index(src)?;
-        let text = self.world.text(index.file_path(file)?)?;
-        let parsed = Rc::new(Parsed::new(text)?);
+        let index = match self.world.index(src) {
+            None => return None,
+            Some(index) => index,
+        };
+        let parsed = match index
+            .file_path(file)
+            .and_then(|path| return self.world.text(path))
+            .and_then(Parsed::new)
+        {
+            None => return None,
+            Some(parsed) => Rc::new(parsed),
+        };
         let mut cache = self.cache.borrow_mut();
         if cache.len() >= CACHE_SIZE {
             cache.clear();
         }
         cache.insert((src, file), Rc::clone(&parsed));
-        Some(Ctx { file, parsed, src })
+        return Some(Ctx { file, parsed, src });
     }
 
     /// The parse of a file of an index: the root of the request, or a dependency.
     pub fn ctx_of_path(&self, src: Src, path: &Path) -> Option<Ctx> {
-        let file = self.world.index(src)?.file(path)?;
-        self.ctx(src, file)
+        let file = match self
+            .world
+            .index(src)
+            .and_then(|index| return index.file(path))
+        {
+            None => return None,
+            Some(file) => file,
+        };
+        return self.ctx(src, file);
     }
 
     /// The name range of a target. A module without a `mod` item gives the start of its file.
     pub fn def(&self, res: &Res) -> Option<Def> {
         match res {
-            Res::Item(src, decl) => Some(Def {
-                end: decl.end,
-                file: decl.file,
-                src: *src,
-                start: decl.start,
-            }),
-            Res::Local(def) => Some(*def),
-            Res::Module(src, module) => self.module_decl(*src, *module).or_else(|| {
-                let file = self.module_file(*src, *module)?;
-                Some(Def {
-                    end: 0,
-                    file,
+            Res::Item(src, decl) => {
+                return Some(Def {
+                    end: decl.end,
+                    file: decl.file,
                     src: *src,
-                    start: 0,
-                })
-            }),
+                    start: decl.start,
+                });
+            }
+            Res::Local(def) => return Some(*def),
+            Res::Module(src, module) => {
+                return self.module_decl(*src, *module).or_else(|| {
+                    return self.module_file(*src, *module).map(|file| {
+                        return Def {
+                            end: 0,
+                            file,
+                            src: *src,
+                            start: 0,
+                        };
+                    });
+                });
+            }
         }
     }
 
     /// The child module that a `mod name;` item declares.
     pub fn mod_item_target(&self, ctx: &Ctx, name: Node<'_>) -> Option<Res> {
-        let module = self.module_at(ctx, name)?;
-        let index = self.world.index(ctx.src)?;
-        let child = child_module(&index, module, ctx.parsed.text_of(name))?;
-        Some(Res::Module(ctx.src, child))
+        let module = match self.module_at(ctx, name) {
+            None => return None,
+            Some(module) => module,
+        };
+        let index = match self.world.index(ctx.src) {
+            None => return None,
+            Some(index) => index,
+        };
+        let child = match child_module(&index, module, ctx.parsed.text_of(name)) {
+            None => return None,
+            Some(child) => child,
+        };
+        return Some(Res::Module(ctx.src, child));
     }
 
     /// The file of a module that is a file, not an inline `mod m { … }`.
     pub fn module_file(&self, src: Src, module: ModId) -> Option<FileId> {
-        let index = self.world.index(src)?;
-        let position = index
-            .files
-            .iter()
-            .position(|info| info.module == module && !info.expansion && !info.removed)?;
-        u32::try_from(position).ok().map(FileId)
+        let index = match self.world.index(src) {
+            None => return None,
+            Some(index) => index,
+        };
+        return index.module_file(module);
     }
 
-    pub fn new(world: &'w World, root: u32) -> Resolver<'w> {
-        Resolver {
+    pub fn new(world: &'world World, root: u32) -> Self {
+        return Resolver {
             cache: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
             lookups: RefCell::new(HashMap::new()),
             steps: Cell::new(0),
             root,
             world,
-        }
+        };
     }
 
     /// The trait items of the same name in the traits and in the impls of a method.
     pub fn related(&self, res: &Res) -> Vec<Res> {
-        self.related_items(res).unwrap_or_default()
+        return self.related_items(res).unwrap_or_default();
     }
 
     /// What an identifier node resolves to. A declaration resolves to itself.
     pub fn resolve_node(&self, ctx: &Ctx, node: Node<'_>) -> Vec<Res> {
-        self.resolve_node_inner(ctx, node).unwrap_or_default()
+        return self.resolve_node_inner(ctx, node).unwrap_or_default();
+    }
+
+    pub const fn root(&self) -> u32 {
+        return self.root;
     }
 
     /// The type of a resolved name.
@@ -197,10 +238,56 @@ impl<'w> Resolver<'w> {
             Some(guard) => guard,
         };
         match res {
-            Res::Item(src, decl) => self.ty_of_item(*src, *decl).unwrap_or(Ty::Unknown),
-            Res::Local(def) => self.ty_of_local(*def).unwrap_or(Ty::Unknown),
-            Res::Module(..) => Ty::Unknown,
+            Res::Item(src, decl) => return self.ty_of_item(*src, *decl).unwrap_or(Ty::Unknown),
+            Res::Local(def) => return self.ty_of_local(*def).unwrap_or(Ty::Unknown),
+            Res::Module(..) => return Ty::Unknown,
         }
+    }
+
+    pub const fn world(&self) -> &'world World {
+        return self.world;
+    }
+
+    fn adt_members(&self, item: (Src, Decl), ty: &Ty, name: &str, call: bool) -> Vec<Res> {
+        if !call {
+            let fields = self.fields_of(item, name);
+            if !fields.is_empty() {
+                return fields;
+            }
+        }
+        let found = self.impl_items(item, name);
+        if !found.is_empty() {
+            return found;
+        }
+        let mut seen = HashSet::new();
+        let mut traits = Vec::new();
+        let mut deref = Vec::new();
+        for (ctx, start) in self.impls(item) {
+            let node = match impl_at(&ctx, start) {
+                None => continue,
+                Some(node) => node,
+            };
+            let trait_node = match node.child_by_field_name("trait") {
+                None => continue,
+                Some(trait_node) => trait_node,
+            };
+            traits.extend(self.traits_of_type(&ctx, trait_node));
+            if parse::type_name(trait_node, &ctx.parsed.text) == Some("Deref") {
+                deref.extend(self.deref_target(&ctx, node, ty));
+            }
+        }
+        traits.extend(self.derives(item));
+        let from_traits: Vec<Res> = traits
+            .iter()
+            .flat_map(|item_trait| return self.trait_items(*item_trait, name, &mut seen))
+            .collect();
+        if !from_traits.is_empty() {
+            return from_traits;
+        }
+        return deref
+            .iter()
+            .flat_map(|target| return self.members(target, name, call))
+            .collect();
     }
 
     /// The bindings and the items of a block, before the node.
@@ -221,7 +308,7 @@ impl<'w> Resolver<'w> {
                 && statement.end_byte() <= node.start_byte()
                 && let Some(found) = statement
                     .child_by_field_name("pattern")
-                    .and_then(|pattern| pattern_binding(ctx, pattern, name))
+                    .and_then(|pattern| return pattern_binding(ctx, pattern, name))
             {
                 binding = Some(found);
             }
@@ -236,8 +323,8 @@ impl<'w> Resolver<'w> {
             }
         }
         match binding {
-            None => item,
-            Some(found) => vec![local(ctx, found)],
+            None => return item,
+            Some(found) => return vec![local(ctx, found)],
         }
     }
 
@@ -249,55 +336,73 @@ impl<'w> Resolver<'w> {
             Some(index) => index,
         };
         let package_of = |module: ModId| {
-            index
-                .module(module)
-                .and_then(|info| index.crates.get(info.crate_id as usize))
-                .map(|info| info.package.clone())
+            return index
+                .crate_info(module)
+                .map(|info| return info.package.clone());
         };
         let package = match self.module_at(ctx, node).and_then(package_of) {
             None => return Vec::new(),
             Some(package) => package,
         };
-        index
+        return index
             .decls_named(name)
             .iter()
             .filter(|decl| {
-                kinds.contains(&decl.kind) && package_of(decl.module).as_ref() == Some(&package)
+                return kinds.contains(&decl.kind)
+                    && package_of(decl.module).as_ref() == Some(&package);
             })
-            .map(|decl| Res::Item(ctx.src, *decl))
-            .collect()
+            .map(|decl| return Res::Item(ctx.src, *decl))
+            .collect();
     }
 
     /// The type of the expression in front of a call.
     fn call_type(&self, ctx: &Ctx, call: Node<'_>) -> Option<Ty> {
-        let mut function = call.child_by_field_name("function")?;
+        let mut function = match call.child_by_field_name("function") {
+            None => return None,
+            Some(function) => function,
+        };
         if function.kind() == "generic_function" {
-            function = function.child_by_field_name("function")?;
+            function = match function.child_by_field_name("function") {
+                None => return None,
+                Some(inner) => inner,
+            };
         }
         match function.kind() {
             "field_expression" => {
-                let receiver = self.infer(ctx, function.child_by_field_name("value")?);
-                let field = ctx.parsed.text_of(function.child_by_field_name("field")?);
-                let target = self.members(&receiver, field, true).into_iter().next()?;
-                self.fn_return(&target, &receiver)
+                let receiver = match self.value_type(ctx, function) {
+                    None => return None,
+                    Some(receiver) => receiver,
+                };
+                let field = match function.child_by_field_name("field") {
+                    None => return None,
+                    Some(field) => ctx.parsed.text_of(field),
+                };
+                let target = match self.members(&receiver, field, true).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return self.fn_return(&target, &receiver);
             }
             "identifier" => {
                 let name = ctx.parsed.text_of(function);
-                let target = self
-                    .lookup(ctx, function, name, Ns::Any)
-                    .into_iter()
-                    .next()?;
-                self.callee_type(&target, &Ty::Unknown)
+                let target = match self.lookup(ctx, function, name, Ns::Any).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return self.callee_type(&target, &Ty::Unknown);
             }
             "scoped_identifier" => {
                 let qualifier = function
                     .child_by_field_name("path")
-                    .and_then(|path| self.resolve_path(ctx, path).into_iter().next())
-                    .map_or(Ty::Unknown, |res| self.ty_of_res(&res));
-                let target = self.resolve_path(ctx, function).into_iter().next()?;
-                self.callee_type(&target, &qualifier)
+                    .and_then(|path| return self.resolve_path(ctx, path).into_iter().next())
+                    .map_or(Ty::Unknown, |res| return self.ty_of_res(&res));
+                let target = match self.resolve_path(ctx, function).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return self.callee_type(&target, &qualifier);
             }
-            _ => None,
+            _ => return None,
         }
     }
 
@@ -305,42 +410,50 @@ impl<'w> Resolver<'w> {
     fn callee_type(&self, target: &Res, self_ty: &Ty) -> Option<Ty> {
         match target {
             Res::Item(_, decl) if matches!(decl.kind, Kind::Fn | Kind::Method) => {
-                self.fn_return(target, self_ty)
+                return self.fn_return(target, self_ty);
             }
             Res::Item(_, decl) if matches!(decl.kind, Kind::Struct | Kind::Variant) => {
-                Some(self.ty_of_res(target))
+                return Some(self.ty_of_res(target));
             }
-            _ => None,
+            Res::Item(..) | Res::Local(_) | Res::Module(..) => return None,
         }
     }
 
     /// The crate root of a crate name: a crate of the same index, or a dependency.
     fn crate_res(&self, src: Src, name: &str) -> Option<Res> {
-        let index = self.world.index(src)?;
+        let index = match self.world.index(src) {
+            None => return None,
+            Some(index) => index,
+        };
         if let Some(module) = index.crate_named(name) {
             return Some(Res::Module(src, module));
         }
-        let root = self.world.index(Src::Root(self.root))?;
+        let root = match self.world.index(Src::Root(self.root)) {
+            None => return None,
+            Some(root) => root,
+        };
         if let Some(module) = root.crate_named(name) {
             return Some(Res::Module(Src::Root(self.root), module));
         }
-        let (dep, module) = self.world.dep_crate(self.root, name)?;
-        Some(Res::Module(dep, module))
+        return self
+            .world
+            .dep_crate(self.root, name)
+            .map(|(dep, module)| return Res::Module(dep, module));
     }
 
     /// The declaration at a name node of an index, or a local item when the index lacks it.
     fn decl_res(&self, ctx: &Ctx, node: Node<'_>) -> Res {
-        let start = offset(node.start_byte());
+        let start = to_u32(node.start_byte());
         let found = self.world.index(ctx.src).and_then(|index| {
-            index
+            return index
                 .decls_named(ctx.parsed.text_of(node))
                 .iter()
-                .find(|decl| decl.file == ctx.file && decl.start == start)
-                .copied()
+                .find(|decl| return decl.file == ctx.file && decl.start == start)
+                .copied();
         });
         match found {
-            None => local(ctx, node),
-            Some(decl) => Res::Item(ctx.src, decl),
+            None => return local(ctx, node),
+            Some(decl) => return Res::Item(ctx.src, decl),
         }
     }
 
@@ -366,7 +479,30 @@ impl<'w> Resolver<'w> {
         if node.kind() == "identifier" && is_binding(ctx, node) {
             return Some(vec![local(ctx, node)]);
         }
-        None
+        return None;
+    }
+
+    /// The `Target` of an `impl Deref`.
+    fn deref_target(&self, ctx: &Ctx, node: Node<'_>, self_ty: &Ty) -> Option<Ty> {
+        let body = match node.child_by_field_name("body") {
+            None => return None,
+            Some(body) => body,
+        };
+        let target = match parse::children(body).into_iter().find(|child| {
+            return child.kind() == "type_item" && item_name(ctx, *child) == Some("Target");
+        }) {
+            None => return None,
+            Some(target) => target,
+        };
+        let subst = Subst {
+            params: Vec::new(),
+            self_ty: Some(self_ty.clone()),
+        };
+        let type_node = match target.child_by_field_name("type") {
+            None => return None,
+            Some(type_node) => type_node,
+        };
+        return self.ty_from_type(ctx, type_node, &subst);
     }
 
     /// The traits of `#[derive(…)]` on a type.
@@ -376,9 +512,8 @@ impl<'w> Resolver<'w> {
             Some(ctx) => ctx,
         };
         let mut found = Vec::new();
-        let mut current = name_node(&ctx, item.1.start, item.1.end)
-            .and_then(|node| node.parent())
-            .and_then(|node| node.prev_named_sibling());
+        let mut current =
+            declaration_node(&ctx, &item.1).and_then(|node| return node.prev_named_sibling());
         while let Some(attribute) = current {
             if !matches!(
                 attribute.kind(),
@@ -389,14 +524,14 @@ impl<'w> Resolver<'w> {
             current = attribute.prev_named_sibling();
             let inner = parse::children(attribute)
                 .into_iter()
-                .find(|n| n.kind() == "attribute");
+                .find(|child| return child.kind() == "attribute");
             let inner = match inner {
                 None => continue,
                 Some(inner) => inner,
             };
             let is_derive = parse::children(inner)
                 .first()
-                .is_some_and(|first| ctx.parsed.text_of(*first) == "derive");
+                .is_some_and(|first| return ctx.parsed.text_of(*first) == "derive");
             if !is_derive {
                 continue;
             }
@@ -417,32 +552,42 @@ impl<'w> Resolver<'w> {
                 }
             }
         }
-        found
+        return found;
     }
-}
 
-impl Resolver<'_> {
     /// The type of a field, with the generic arguments of its owner.
     fn field_type(&self, field: &Res, owner: &Ty) -> Option<Ty> {
-        let def = self.def(field)?;
-        let ctx = self.ctx(def.src, def.file)?;
-        let node = ctx
-            .parsed
-            .tree
-            .root_node()
-            .descendant_for_byte_range(def.start as usize, def.end as usize)?;
-        let (type_node, item) = match node.parent()? {
-            declaration if declaration.kind() == "field_declaration" => (
-                declaration.child_by_field_name("type")?,
-                declaration.parent()?.parent()?,
-            ),
-            list => (outermost_at(node, def), list.parent()?),
+        let def = match self.def(field) {
+            None => return None,
+            Some(def) => def,
+        };
+        let ctx = match self.ctx(def.src, def.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let node = match name_node(&ctx, def.start, def.end) {
+            None => return None,
+            Some(node) => node,
+        };
+        let parent = match node.parent() {
+            None => return None,
+            Some(parent) => parent,
+        };
+        // The node of a tuple field is its type: its parent is the list of the fields.
+        let (declared, list) = match parent.kind() {
+            "field_declaration" => (parent.child_by_field_name("type"), parent.parent()),
+            _ => (Some(outermost_at(node, def)), Some(parent)),
+        };
+        let item = list.and_then(|fields| return fields.parent());
+        let (type_node, item) = match (declared, item) {
+            (Some(type_node), Some(item)) => (type_node, item),
+            _ => return None,
         };
         let subst = Subst {
             params: generic_args(&ctx, item, owner),
             self_ty: None,
         };
-        self.ty_from_type(&ctx, type_node, &subst)
+        return self.ty_from_type(&ctx, type_node, &subst);
     }
 
     /// The fields of a struct, a union or a variant. A number names a tuple field.
@@ -458,16 +603,16 @@ impl Resolver<'_> {
             None => return Vec::new(),
             Some(index) => index,
         };
-        index
+        return index
             .decls_named(name)
             .iter()
             .filter(|field| {
-                field.kind == Kind::Field
+                return field.kind == Kind::Field
                     && field.owner == Some(decl.name)
-                    && field.file == decl.file
+                    && field.file == decl.file;
             })
-            .map(|field| Res::Item(src, *field))
-            .collect()
+            .map(|field| return Res::Item(src, *field))
+            .collect();
     }
 
     /// The first segment of a path, or a lone name.
@@ -480,11 +625,11 @@ impl Resolver<'_> {
                 Some(module) => module,
             };
             let mut segments = prefix;
-            segments.push(text.to_string());
+            segments.push(text.to_owned());
             return self.resolve_segments(ctx.src, module, &segments);
         }
         match text {
-            "Self" => self.self_item(ctx, node).into_iter().collect(),
+            "Self" => return self.self_item(ctx, node).into_iter().collect(),
             "crate" | "self" | "super" => {
                 let module = self.module_at(ctx, node);
                 let index = self.world.index(ctx.src);
@@ -492,12 +637,12 @@ impl Resolver<'_> {
                     (Some(module), Some(index)) => (module, index),
                     _ => return Vec::new(),
                 };
-                special_module(&index, module, text)
-                    .map(|module| Res::Module(ctx.src, module))
+                return special_module(&index, module, text)
+                    .map(|module| return Res::Module(ctx.src, module))
                     .into_iter()
-                    .collect()
+                    .collect();
             }
-            _ => self.lookup(ctx, node, text, ns),
+            _ => return self.lookup(ctx, node, text, ns),
         }
     }
 
@@ -507,19 +652,28 @@ impl Resolver<'_> {
             Res::Item(src, decl) => (src, decl),
             Res::Local(_) | Res::Module(..) => return None,
         };
-        let ctx = self.ctx(*src, decl.file)?;
-        let item = name_node(&ctx, decl.start, decl.end)?.parent()?;
-        let return_type = item.child_by_field_name("return_type")?;
+        let ctx = match self.ctx(*src, decl.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let item = match declaration_node(&ctx, decl) {
+            None => return None,
+            Some(item) => item,
+        };
+        let return_type = match item.child_by_field_name("return_type") {
+            None => return None,
+            Some(return_type) => return_type,
+        };
         let mut params = Vec::new();
-        let owner = item.parent().and_then(|node| node.parent());
-        if let Some(owner) = owner.filter(|owner| owner.kind() == "impl_item") {
+        let owner = item.parent().and_then(|node| return node.parent());
+        if let Some(owner) = owner.filter(|owner| return owner.kind() == "impl_item") {
             params = impl_args(&ctx, owner, self_ty);
         }
         let subst = Subst {
             params,
             self_ty: Some(self_ty.clone()),
         };
-        self.ty_from_type(&ctx, return_type, &subst)
+        return self.ty_from_type(&ctx, return_type, &subst);
     }
 
     /// The traits that bound a generic parameter: its own bounds and the `where` clause.
@@ -527,21 +681,21 @@ impl Resolver<'_> {
         let mut traits = Vec::new();
         let name = param
             .child_by_field_name("name")
-            .map(|n| ctx.parsed.text_of(n));
+            .map(|node| return ctx.parsed.text_of(node));
         let mut bounds = param
             .child_by_field_name("bounds")
             .into_iter()
             .collect::<Vec<_>>();
-        let item = param.parent().and_then(|node| node.parent());
+        let item = param.parent().and_then(|node| return node.parent());
         if let (Some(item), Some(name)) = (item, name) {
             for clause in parse::children(item)
                 .into_iter()
-                .filter(|n| n.kind() == "where_clause")
+                .filter(|child| return child.kind() == "where_clause")
             {
                 for predicate in parse::children(clause) {
                     let left = predicate
                         .child_by_field_name("left")
-                        .map(|n| ctx.parsed.text_of(n));
+                        .map(|node| return ctx.parsed.text_of(node));
                     if left == Some(name) {
                         bounds.extend(predicate.child_by_field_name("bounds"));
                     }
@@ -553,7 +707,7 @@ impl Resolver<'_> {
                 traits.extend(self.traits_of_type(ctx, type_node));
             }
         }
-        Ty::Bounds(traits)
+        return Ty::Bounds(traits);
     }
 
     fn guard(&self) -> Option<Guard<'_>> {
@@ -562,9 +716,9 @@ impl Resolver<'_> {
         if depth >= MAX_DEPTH || steps >= MAX_STEPS {
             return None;
         }
-        self.steps.set(steps + 1);
-        self.depth.set(depth + 1);
-        Some(Guard(&self.depth))
+        self.steps.set(steps.saturating_add(1));
+        self.depth.set(depth.saturating_add(1));
+        return Some(Guard(&self.depth));
     }
 
     /// The items of the `impl` blocks of a type. The inherent blocks come first.
@@ -596,7 +750,7 @@ impl Resolver<'_> {
             }
         }
         inherent.extend(traits);
-        inherent
+        return inherent;
     }
 
     /// The `impl` blocks of a type, in its index and in the root of the request.
@@ -607,7 +761,7 @@ impl Resolver<'_> {
         };
         let type_name = match self.world.index(item.0) {
             None => return Vec::new(),
-            Some(own) => own.text(item.1.name).to_string(),
+            Some(own) => own.text(item.1.name).to_owned(),
         };
         let mut sources = vec![item.0];
         if item.0 != Src::Root(self.root) {
@@ -626,67 +780,92 @@ impl Resolver<'_> {
                     Some(ctx) => ctx,
                 };
                 let matches = impl_at(&ctx, impl_ref.start)
-                    .and_then(|node| node.child_by_field_name("type"))
+                    .and_then(|node| return node.child_by_field_name("type"))
                     .is_some_and(|type_node| {
-                        self.resolve_path(&ctx, type_node)
+                        return self
+                            .resolve_path(&ctx, type_node)
                             .iter()
-                            .any(|res| self.def(res) == Some(target))
+                            .any(|res| return self.def(res) == Some(target));
                     });
                 if matches {
                     found.push((ctx, impl_ref.start));
                 }
             }
         }
-        found
+        return found;
     }
 
     /// The type of an expression, as far as the light inference goes.
     fn infer(&self, ctx: &Ctx, node: Node<'_>) -> Ty {
-        self.infer_inner(ctx, node).unwrap_or(Ty::Unknown)
+        return self.infer_inner(ctx, node).unwrap_or(Ty::Unknown);
     }
 
     fn infer_inner(&self, ctx: &Ctx, node: Node<'_>) -> Option<Ty> {
-        let _guard = self.guard()?;
+        let _guard = match self.guard() {
+            None => return None,
+            Some(guard) => guard,
+        };
         match node.kind() {
             "array_expression" => {
-                let first = parse::children(node).into_iter().next()?;
-                Some(Ty::Array(Box::new(self.infer(ctx, first))))
+                let first = match parse::children(node).into_iter().next() {
+                    None => return None,
+                    Some(first) => first,
+                };
+                return Some(Ty::Array(Box::new(self.infer(ctx, first))));
             }
-            "call_expression" => self.call_type(ctx, node),
+            "call_expression" => return self.call_type(ctx, node),
             "field_expression" => {
-                let receiver = self.infer(ctx, node.child_by_field_name("value")?);
-                let field = ctx.parsed.text_of(node.child_by_field_name("field")?);
-                let target = self.members(&receiver, field, false).into_iter().next()?;
-                self.field_type(&target, &receiver)
+                let receiver = match self.value_type(ctx, node) {
+                    None => return None,
+                    Some(receiver) => receiver,
+                };
+                let field = match node.child_by_field_name("field") {
+                    None => return None,
+                    Some(field) => ctx.parsed.text_of(field),
+                };
+                let target = match self.members(&receiver, field, false).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return self.field_type(&target, &receiver);
             }
             "identifier" => {
                 let text = ctx.parsed.text_of(node);
-                let target = self.lookup(ctx, node, text, Ns::Any).into_iter().next()?;
-                Some(self.ty_of_res(&target))
+                let target = match self.lookup(ctx, node, text, Ns::Any).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return Some(self.ty_of_res(&target));
             }
             "index_expression" => {
-                match self.infer(ctx, parse::children(node).into_iter().next()?) {
-                    Ty::Array(element) => Some(*element),
-                    _ => None,
-                }
+                let array = match parse::children(node).into_iter().next() {
+                    None => return None,
+                    Some(array) => array,
+                };
+                return element_of(self.infer(ctx, array));
             }
             "parenthesized_expression" | "reference_expression" | "unary_expression" => {
-                let inner = parse::children(node).into_iter().last()?;
-                Some(self.infer(ctx, inner))
+                let inner = match parse::children(node).into_iter().last() {
+                    None => return None,
+                    Some(inner) => inner,
+                };
+                return Some(self.infer(ctx, inner));
             }
             "scoped_identifier" => {
-                let target = self.resolve_path(ctx, node).into_iter().next()?;
-                Some(self.ty_of_res(&target))
+                let target = match self.resolve_path(ctx, node).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return Some(self.ty_of_res(&target));
             }
-            "self" => Some(self.self_type(ctx, node)),
+            "self" => return Some(self.self_type(ctx, node)),
             "struct_expression" => {
-                let target = self
-                    .resolve_path(ctx, node.child_by_field_name("name")?)
-                    .into_iter()
-                    .next()?;
-                Some(self.ty_of_res(&target))
+                return node
+                    .child_by_field_name("name")
+                    .and_then(|name| return self.resolve_path(ctx, name).into_iter().next())
+                    .map(|target| return self.ty_of_res(&target));
             }
-            _ => None,
+            _ => return None,
         }
     }
 
@@ -695,7 +874,7 @@ impl Resolver<'_> {
         let mut child = node;
         let mut current = node.parent();
         while let Some(scope) = current {
-            let in_body = |field: &str| scope.child_by_field_name(field) == Some(child);
+            let in_body = |field: &str| return scope.child_by_field_name(field) == Some(child);
             let found: Vec<Res> = match scope.kind() {
                 "block" => self.block_scope(ctx, scope, node, name, ns),
                 "closure_expression" if ns == Ns::Any => {
@@ -704,18 +883,18 @@ impl Resolver<'_> {
                 }
                 "for_expression" if ns == Ns::Any && in_body("body") => scope
                     .child_by_field_name("pattern")
-                    .and_then(|pattern| pattern_binding(ctx, pattern, name))
+                    .and_then(|pattern| return pattern_binding(ctx, pattern, name))
                     .map_or_default(|found| vec![local(ctx, found)]),
                 "function_item" | "function_signature_item" => {
                     let mut found = Vec::new();
                     if ns == Ns::Any && !in_body("parameters") {
                         found.extend(
                             parameters_binding(ctx, scope.child_by_field_name("parameters"), name)
-                                .map(|n| local(ctx, n)),
+                                .map(|n| return local(ctx, n)),
                         );
                     }
                     if found.is_empty() {
-                        found.extend(generic_param(ctx, scope, name).map(|n| local(ctx, n)));
+                        found.extend(generic_param(ctx, scope, name).map(|n| return local(ctx, n)));
                     }
                     found
                 }
@@ -724,7 +903,7 @@ impl Resolver<'_> {
                 {
                     scope
                         .child_by_field_name("condition")
-                        .and_then(|condition| condition_binding(ctx, condition, name))
+                        .and_then(|condition| return condition_binding(ctx, condition, name))
                         .map_or_default(|found| vec![local(ctx, found)])
                 }
                 "enum_item" | "impl_item" | "struct_item" | "trait_item" | "type_item"
@@ -733,7 +912,7 @@ impl Resolver<'_> {
                 }
                 "match_arm" if ns == Ns::Any && !in_body("pattern") => scope
                     .child_by_field_name("pattern")
-                    .and_then(|pattern| pattern_binding(ctx, pattern, name))
+                    .and_then(|pattern| return pattern_binding(ctx, pattern, name))
                     .map_or_default(|found| vec![local(ctx, found)]),
                 "mod_item" | "source_file" => return Vec::new(),
                 _ => Vec::new(),
@@ -744,7 +923,7 @@ impl Resolver<'_> {
             child = scope;
             current = scope.parent();
         }
-        Vec::new()
+        return Vec::new();
     }
 
     /// A name in the scope of a node: the local scopes, then the module, then the crates.
@@ -756,28 +935,28 @@ impl Resolver<'_> {
         if !found.is_empty() {
             return found;
         }
-        let mut found = match self.module_at(ctx, node) {
+        let mut in_module = match self.module_at(ctx, node) {
             None => Vec::new(),
             Some(module) => self.lookup_in_module(ctx.src, module, name),
         };
-        if found.is_empty() {
-            found.extend(self.crate_res(ctx.src, name));
+        if in_module.is_empty() {
+            in_module.extend(self.crate_res(ctx.src, name));
         }
-        found
+        return in_module;
     }
 
     /// A name in a module: its items, then its `use` items, then its globs.
     /// Each pair of a module and a name is computed once in a request. A pair that is in
     /// progress gives nothing: it stops the cycles of globs.
     fn lookup_in_module(&self, src: Src, module: ModId, name: &str) -> Vec<Res> {
-        let key = (src, module, name.to_string());
+        let key = (src, module, name.to_owned());
         if let Some(done) = self.lookups.borrow().get(&key) {
             return done.clone().unwrap_or_default();
         }
         self.lookups.borrow_mut().insert(key.clone(), None);
         let found = self.lookup_in_module_once(src, module, name);
         self.lookups.borrow_mut().insert(key, Some(found.clone()));
-        found
+        return found;
     }
 
     fn lookup_in_module_once(&self, src: Src, module: ModId, name: &str) -> Vec<Res> {
@@ -792,15 +971,20 @@ impl Resolver<'_> {
         let mut found: Vec<Res> = index
             .decls_named(name)
             .iter()
-            .filter(|decl| decl.kind.is_item() && decl.module == module)
-            .map(|decl| match decl.kind {
-                Kind::Mod => child_module(&index, module, name)
-                    .map_or(Res::Item(src, *decl), |child| Res::Module(src, child)),
-                _ => Res::Item(src, *decl),
+            .filter(|decl| return decl.kind.is_item() && decl.module == module)
+            .map(|decl| {
+                let child = (decl.kind == Kind::Mod)
+                    .then(|| return child_module(&index, module, name))
+                    .flatten();
+                return child.map_or(Res::Item(src, *decl), |found| {
+                    return Res::Module(src, found);
+                });
             })
             .collect();
         if found.is_empty() {
-            found.extend(child_module(&index, module, name).map(|child| Res::Module(src, child)));
+            found.extend(
+                child_module(&index, module, name).map(|child| return Res::Module(src, child)),
+            );
         }
         if found.is_empty() {
             found.extend(exported_macros(&index, src, module, name));
@@ -812,26 +996,30 @@ impl Resolver<'_> {
             None => return found,
             Some(info) => info,
         };
-        for entry in info
-            .uses
-            .iter()
-            .filter(|entry| entry.alias.is_some_and(|alias| index.text(alias) == name))
-        {
+        for entry in info.uses.iter().filter(|entry| {
+            return entry
+                .alias
+                .is_some_and(|alias| return index.text(alias) == name);
+        }) {
             let path: Vec<String> = entry
                 .path
                 .iter()
-                .map(|segment| index.text(*segment).to_string())
+                .map(|segment| return index.text(*segment).to_owned())
                 .collect();
             found.extend(self.resolve_segments(src, module, &path));
         }
         if !found.is_empty() {
             return found;
         }
-        for entry in info.uses.iter().filter(|entry| entry.alias.is_none()) {
+        for entry in info
+            .uses
+            .iter()
+            .filter(|entry| return entry.alias.is_none())
+        {
             let path: Vec<String> = entry
                 .path
                 .iter()
-                .map(|segment| index.text(*segment).to_string())
+                .map(|segment| return index.text(*segment).to_owned())
                 .collect();
             for target in self.resolve_segments(src, module, &path) {
                 match target {
@@ -845,64 +1033,7 @@ impl Resolver<'_> {
                 }
             }
         }
-        found
-    }
-}
-
-impl Resolver<'_> {
-    fn adt_members(&self, item: (Src, Decl), ty: &Ty, name: &str, call: bool) -> Vec<Res> {
-        if !call {
-            let fields = self.fields_of(item, name);
-            if !fields.is_empty() {
-                return fields;
-            }
-        }
-        let found = self.impl_items(item, name);
-        if !found.is_empty() {
-            return found;
-        }
-        let mut seen = HashSet::new();
-        let mut traits = Vec::new();
-        let mut deref = Vec::new();
-        for (ctx, start) in self.impls(item) {
-            let node = match impl_at(&ctx, start) {
-                None => continue,
-                Some(node) => node,
-            };
-            let trait_node = match node.child_by_field_name("trait") {
-                None => continue,
-                Some(trait_node) => trait_node,
-            };
-            traits.extend(self.traits_of_type(&ctx, trait_node));
-            if parse::type_name(trait_node, &ctx.parsed.text) == Some("Deref") {
-                deref.extend(self.deref_target(&ctx, node, ty));
-            }
-        }
-        traits.extend(self.derives(item));
-        let found: Vec<Res> = traits
-            .iter()
-            .flat_map(|t| self.trait_items(*t, name, &mut seen))
-            .collect();
-        if !found.is_empty() {
-            return found;
-        }
-        deref
-            .iter()
-            .flat_map(|target| self.members(target, name, call))
-            .collect()
-    }
-
-    /// The `Target` of an `impl Deref`.
-    fn deref_target(&self, ctx: &Ctx, node: Node<'_>, self_ty: &Ty) -> Option<Ty> {
-        let body = node.child_by_field_name("body")?;
-        let target = parse::children(body).into_iter().find(|child| {
-            child.kind() == "type_item" && item_name(ctx, *child) == Some("Target")
-        })?;
-        let subst = Subst {
-            params: Vec::new(),
-            self_ty: Some(self_ty.clone()),
-        };
-        self.ty_from_type(ctx, target.child_by_field_name("type")?, &subst)
+        return found;
     }
 
     /// The `macro_rules!` of a name. The macros of the same crate come first.
@@ -913,25 +1044,31 @@ impl Resolver<'_> {
         };
         let crate_id = self
             .module_at(ctx, node)
-            .and_then(|module| index.module(module))
-            .map(|module| module.crate_id);
+            .and_then(|module| return index.module(module))
+            .map(|module| return module.crate_id);
         let all: Vec<Decl> = index
             .decls_named(name)
             .iter()
-            .filter(|decl| decl.kind == Kind::Macro)
+            .filter(|decl| return decl.kind == Kind::Macro)
             .copied()
             .collect();
         let same: Vec<Res> = all
             .iter()
-            .filter(|decl| index.module(decl.module).map(|module| module.crate_id) == crate_id)
-            .map(|decl| Res::Item(ctx.src, *decl))
+            .filter(|decl| {
+                return index
+                    .module(decl.module)
+                    .map(|module| return module.crate_id)
+                    == crate_id;
+            })
+            .map(|decl| return Res::Item(ctx.src, *decl))
             .collect();
         if !same.is_empty() {
             return same;
         }
-        all.into_iter()
-            .map(|decl| Res::Item(ctx.src, decl))
-            .collect()
+        return all
+            .into_iter()
+            .map(|decl| return Res::Item(ctx.src, decl))
+            .collect();
     }
 
     /// The fields and the methods of a type, through its impls, traits, derives and `Deref`.
@@ -941,22 +1078,28 @@ impl Resolver<'_> {
             Some(guard) => guard,
         };
         match ty {
-            Ty::Adt { item, .. } => self.adt_members(*item, ty, name, call),
-            Ty::Array(_) | Ty::Unknown => Vec::new(),
+            Ty::Adt(adt) => return self.adt_members(adt.item, ty, name, call),
+            Ty::Array(_) | Ty::Unknown => return Vec::new(),
             Ty::Bounds(traits) => {
                 let mut seen = HashSet::new();
-                traits
+                return traits
                     .iter()
-                    .flat_map(|item| self.trait_items(*item, name, &mut seen))
-                    .collect()
+                    .flat_map(|item| return self.trait_items(*item, name, &mut seen))
+                    .collect();
             }
         }
     }
 
     /// The module of a node: the module of its file, then the inline modules around it.
     fn module_at(&self, ctx: &Ctx, node: Node<'_>) -> Option<ModId> {
-        let index = self.world.index(ctx.src)?;
-        let mut module = index.files.get(ctx.file.0 as usize)?.module;
+        let index = match self.world.index(ctx.src) {
+            None => return None,
+            Some(index) => index,
+        };
+        let mut module = match index.module_of(ctx.file) {
+            None => return None,
+            Some(module) => module,
+        };
         let mut names = Vec::new();
         let mut current = node.parent();
         while let Some(scope) = current {
@@ -966,36 +1109,60 @@ impl Resolver<'_> {
             current = scope.parent();
         }
         for name in names.iter().rev() {
-            module = child_module(&index, module, name)?;
+            module = match child_module(&index, module, name) {
+                None => return None,
+                Some(child) => child,
+            };
         }
-        Some(module)
+        return Some(module);
     }
 
     /// The `mod` item that declares a module.
     fn module_decl(&self, src: Src, module: ModId) -> Option<Def> {
-        let index = self.world.index(src)?;
-        let info = index.module(module)?;
-        let parent = info.parent?;
-        let decl = index
+        let index = match self.world.index(src) {
+            None => return None,
+            Some(index) => index,
+        };
+        let info = match index.module(module) {
+            None => return None,
+            Some(info) => info,
+        };
+        let parent = match info.parent {
+            None => return None,
+            Some(parent) => parent,
+        };
+        let decl = match index
             .decls_named(index.text(info.name))
             .iter()
-            .find(|decl| decl.kind == Kind::Mod && decl.module == parent)
-            .copied()?;
-        self.def(&Res::Item(src, decl))
+            .find(|decl| return decl.kind == Kind::Mod && decl.module == parent)
+            .copied()
+        {
+            None => return None,
+            Some(decl) => decl,
+        };
+        return self.def(&Res::Item(src, decl));
     }
 
     /// The trait of a trait item.
     fn owner_trait(&self, item: &Res) -> Option<Res> {
-        let def = self.def(item)?;
-        let ctx = self.ctx(def.src, def.file)?;
-        let mut current = name_node(&ctx, def.start, def.end)?.parent();
+        let def = match self.def(item) {
+            None => return None,
+            Some(def) => def,
+        };
+        let ctx = match self.ctx(def.src, def.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let mut current = name_node(&ctx, def.start, def.end).and_then(|node| return node.parent());
         while let Some(node) = current {
             if node.kind() == "trait_item" {
-                return Some(self.decl_res(&ctx, node.child_by_field_name("name")?));
+                return node
+                    .child_by_field_name("name")
+                    .map(|name| return self.decl_res(&ctx, name));
             }
             current = node.parent();
         }
-        None
+        return None;
     }
 
     /// A segment after a resolved prefix: a module item, a variant or an associated item.
@@ -1006,20 +1173,27 @@ impl Resolver<'_> {
         };
         match parent {
             Res::Item(_, decl) => match decl.kind {
+                Kind::Const
+                | Kind::Field
+                | Kind::Fn
+                | Kind::Macro
+                | Kind::Method
+                | Kind::Mod
+                | Kind::Static
+                | Kind::Variant => return Vec::new(),
                 Kind::Enum => {
                     let variants = self.variants(*parent, name);
                     if !variants.is_empty() {
                         return variants;
                     }
-                    self.members(&self.ty_of_res(parent), name, true)
+                    return self.members(&self.ty_of_res(parent), name, true);
                 }
                 Kind::Struct | Kind::Trait | Kind::TypeAlias | Kind::Union => {
-                    self.members(&self.ty_of_res(parent), name, true)
+                    return self.members(&self.ty_of_res(parent), name, true);
                 }
-                _ => Vec::new(),
             },
-            Res::Local(_) => self.members(&self.ty_of_res(parent), name, true),
-            Res::Module(src, module) => self.lookup_in_module(*src, *module, name),
+            Res::Local(_) => return self.members(&self.ty_of_res(parent), name, true),
+            Res::Module(src, module) => return self.lookup_in_module(*src, *module, name),
         }
     }
 
@@ -1031,33 +1205,57 @@ impl Resolver<'_> {
         if !matches!(decl.kind, Kind::Const | Kind::Method | Kind::TypeAlias) {
             return None;
         }
-        let ctx = self.ctx(*src, decl.file)?;
-        let name_node = name_node(&ctx, decl.start, decl.end)?;
+        let ctx = match self.ctx(*src, decl.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let name_node = match name_node(&ctx, decl.start, decl.end) {
+            None => return None,
+            Some(name_node) => name_node,
+        };
         let name = ctx.parsed.text_of(name_node);
-        let owner = name_node.parent()?.parent()?.parent()?;
+        let owner = match name_node
+            .parent()
+            .and_then(|item| return item.parent())
+            .and_then(|body| return body.parent())
+        {
+            None => return None,
+            Some(owner) => owner,
+        };
         let mut found = Vec::new();
         let trait_res = match owner.kind() {
             "impl_item" => {
-                let trait_node = owner.child_by_field_name("trait")?;
+                let trait_node = match owner.child_by_field_name("trait") {
+                    None => return None,
+                    Some(trait_node) => trait_node,
+                };
                 let traits = self.traits_of_type(&ctx, trait_node);
                 for item in &traits {
                     found.extend(self.trait_items(*item, name, &mut HashSet::new()));
                 }
-                found.first().and_then(|first| self.owner_trait(first))
+                found
+                    .first()
+                    .and_then(|first| return self.owner_trait(first))
             }
-            "trait_item" => Some(*res).and_then(|item| self.owner_trait(&item)),
+            "trait_item" => Some(*res).and_then(|item| return self.owner_trait(&item)),
             _ => None,
         };
         if let Some(trait_res) = trait_res {
             found.extend(self.trait_impl_items(&trait_res, name));
         }
-        Some(found)
+        return Some(found);
     }
 
     fn resolve_node_inner(&self, ctx: &Ctx, node: Node<'_>) -> Option<Vec<Res>> {
-        let _guard = self.guard()?;
+        let _guard = match self.guard() {
+            None => return None,
+            Some(guard) => guard,
+        };
         let text = ctx.parsed.text_of(node);
-        let parent = node.parent()?;
+        let parent = match node.parent() {
+            None => return None,
+            Some(parent) => parent,
+        };
         if let Some(found) = self.declared_at(ctx, node, parent) {
             return Some(found);
         }
@@ -1065,15 +1263,18 @@ impl Resolver<'_> {
         let found = match parent.kind() {
             "field_expression" if parent.child_by_field_name("field") == Some(node) => {
                 let call = parent.parent().is_some_and(|call| {
-                    call.kind() == "call_expression"
-                        && call.child_by_field_name("function") == Some(parent)
+                    return call.kind() == "call_expression"
+                        && call.child_by_field_name("function") == Some(parent);
                 });
-                let receiver = self.infer(ctx, parent.child_by_field_name("value")?);
-                let found = self.members(&receiver, text, call);
-                if found.is_empty() && matches!(receiver, Ty::Unknown) {
+                let receiver = match self.value_type(ctx, parent) {
+                    None => return None,
+                    Some(receiver) => receiver,
+                };
+                let members = self.members(&receiver, text, call);
+                if members.is_empty() && matches!(receiver, Ty::Unknown) {
                     return Some(self.by_name(ctx, node, text, &[Kind::Field, Kind::Method]));
                 }
-                found
+                members
             }
             "field_initializer" | "shorthand_field_initializer" => {
                 let mut found = self.struct_field(ctx, parent, text);
@@ -1094,7 +1295,9 @@ impl Resolver<'_> {
                 self.resolve_path(ctx, parent)
             }
             "use_as_clause" if parent.child_by_field_name("alias") == Some(node) => {
-                self.resolve_path(ctx, parent.child_by_field_name("path")?)
+                return parent
+                    .child_by_field_name("path")
+                    .map(|path| return self.resolve_path(ctx, path));
             }
             _ => {
                 let ns = match parent.kind() {
@@ -1104,7 +1307,7 @@ impl Resolver<'_> {
                 self.first_segment(ctx, node, ns)
             }
         };
-        Some(found)
+        return Some(found);
     }
 
     /// What a path node names: `a::b::C`, `C`, `crate::x`.
@@ -1122,17 +1325,17 @@ impl Resolver<'_> {
                 let target = match inner.kind() {
                     "qualified_type" => inner
                         .child_by_field_name("alias")
-                        .or_else(|| inner.child_by_field_name("type")),
+                        .or_else(|| return inner.child_by_field_name("type")),
                     _ => Some(inner),
                 };
-                target.map_or_default(|target| self.resolve_path(ctx, target))
+                return target.map_or_default(|target| return self.resolve_path(ctx, target));
             }
             "crate" | "identifier" | "self" | "super" | "type_identifier" => {
-                self.first_segment(ctx, node, Ns::Type)
+                return self.first_segment(ctx, node, Ns::Type);
             }
             "generic_type" => match node.child_by_field_name("type") {
-                None => Vec::new(),
-                Some(inner) => self.resolve_path(ctx, inner),
+                None => return Vec::new(),
+                Some(inner) => return self.resolve_path(ctx, inner),
             },
             "scoped_identifier" | "scoped_type_identifier" => {
                 let name = match node.child_by_field_name("name") {
@@ -1144,12 +1347,12 @@ impl Resolver<'_> {
                     None => self.crate_res(ctx.src, name).into_iter().collect(),
                     Some(path) => self.resolve_path(ctx, path),
                 };
-                parents
+                return parents
                     .iter()
-                    .flat_map(|parent| self.path_child(parent, name))
-                    .collect()
+                    .flat_map(|parent| return self.path_child(parent, name))
+                    .collect();
             }
-            _ => Vec::new(),
+            _ => return Vec::new(),
         }
     }
 
@@ -1177,7 +1380,7 @@ impl Resolver<'_> {
             }
             current = next;
         }
-        current
+        return current;
     }
 
     /// The type of an `impl` or a trait around a node, as a target.
@@ -1186,18 +1389,21 @@ impl Resolver<'_> {
         while let Some(scope) = current {
             match scope.kind() {
                 "impl_item" => {
-                    return self
-                        .resolve_path(ctx, scope.child_by_field_name("type")?)
-                        .into_iter()
-                        .next();
+                    let own = match scope.child_by_field_name("type") {
+                        None => return None,
+                        Some(own) => own,
+                    };
+                    return self.resolve_path(ctx, own).into_iter().next();
                 }
                 "trait_item" => {
-                    return Some(self.decl_res(ctx, scope.child_by_field_name("name")?));
+                    return scope
+                        .child_by_field_name("name")
+                        .map(|name| return self.decl_res(ctx, name));
                 }
                 _ => current = scope.parent(),
             }
         }
-        None
+        return None;
     }
 
     /// The type of `self` and `Self` at a node.
@@ -1208,19 +1414,21 @@ impl Resolver<'_> {
                 "impl_item" => {
                     return scope
                         .child_by_field_name("type")
-                        .and_then(|type_node| self.ty_from_type(ctx, type_node, &Subst::default()))
+                        .and_then(|type_node| {
+                            return self.ty_from_type(ctx, type_node, &Subst::default());
+                        })
                         .unwrap_or(Ty::Unknown);
                 }
                 "trait_item" => {
                     return match self.self_item(ctx, node) {
+                        None | Some(Res::Local(_) | Res::Module(..)) => Ty::Unknown,
                         Some(Res::Item(src, decl)) => Ty::Bounds(vec![(src, decl)]),
-                        _ => Ty::Unknown,
                     };
                 }
                 _ => current = scope.parent(),
             }
         }
-        Ty::Unknown
+        return Ty::Unknown;
     }
 
     /// The field of a struct literal or of a struct pattern.
@@ -1232,7 +1440,7 @@ impl Resolver<'_> {
         let type_node = match owner.kind() {
             "field_initializer_list" => owner
                 .parent()
-                .and_then(|literal| literal.child_by_field_name("name")),
+                .and_then(|literal| return literal.child_by_field_name("name")),
             "struct_pattern" => owner.child_by_field_name("type"),
             _ => None,
         };
@@ -1244,18 +1452,16 @@ impl Resolver<'_> {
         for res in self.resolve_path(ctx, type_node) {
             let item = match res {
                 Res::Item(src, decl) if decl.kind == Kind::Variant => Some((src, decl)),
-                _ => match self.ty_of_res(&res) {
-                    Ty::Adt { item, .. } => Some(item),
-                    _ => None,
+                Res::Item(..) | Res::Local(_) | Res::Module(..) => match self.ty_of_res(&res) {
+                    Ty::Adt(adt) => Some(adt.item),
+                    Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => None,
                 },
             };
-            found.extend(item.map_or_default(|item| self.fields_of(item, name)));
+            found.extend(item.map_or_default(|item| return self.fields_of(item, name)));
         }
-        found
+        return found;
     }
-}
 
-impl Resolver<'_> {
     /// The items of the impls of a trait, for a rename of a trait method.
     fn trait_impl_items(&self, trait_res: &Res, name: &str) -> Vec<Res> {
         let target = match self.def(trait_res) {
@@ -1271,17 +1477,16 @@ impl Resolver<'_> {
         for decl in index
             .decls_named(name)
             .iter()
-            .filter(|decl| decl.trait_name.is_some())
+            .filter(|decl| return decl.trait_name.is_some())
         {
             let ctx = match self.ctx(src, decl.file) {
                 None => continue,
                 Some(ctx) => ctx,
             };
-            let trait_node = name_node(&ctx, decl.start, decl.end)
-                .and_then(|node| node.parent())
-                .and_then(|node| node.parent())
-                .and_then(|node| node.parent())
-                .and_then(|owner| owner.child_by_field_name("trait"));
+            let trait_node = declaration_node(&ctx, decl)
+                .and_then(|node| return node.parent())
+                .and_then(|node| return node.parent())
+                .and_then(|owner| return owner.child_by_field_name("trait"));
             let trait_node = match trait_node {
                 None => continue,
                 Some(trait_node) => trait_node,
@@ -1289,17 +1494,17 @@ impl Resolver<'_> {
             let same = self
                 .resolve_path(&ctx, trait_node)
                 .iter()
-                .any(|res| self.def(res) == Some(target));
+                .any(|res| return self.def(res) == Some(target));
             if same {
                 found.push(Res::Item(src, *decl));
             }
         }
-        found
+        return found;
     }
 
     /// The items of a trait, then of its supertraits.
     fn trait_items(&self, item: (Src, Decl), name: &str, seen: &mut HashSet<Def>) -> Vec<Res> {
-        self.trait_items_inner(item, name, seen).unwrap_or_default()
+        return self.trait_items_inner(item, name, seen).unwrap_or_default();
     }
 
     fn trait_items_inner(
@@ -1308,20 +1513,33 @@ impl Resolver<'_> {
         name: &str,
         seen: &mut HashSet<Def>,
     ) -> Option<Vec<Res>> {
-        let _guard = self.guard()?;
-        if !seen.insert(self.def(&Res::Item(item.0, item.1))?) {
+        let _guard = match self.guard() {
+            None => return None,
+            Some(guard) => guard,
+        };
+        let def = match self.def(&Res::Item(item.0, item.1)) {
+            None => return None,
+            Some(def) => def,
+        };
+        if !seen.insert(def) {
             return None;
         }
-        let ctx = self.ctx(item.0, item.1.file)?;
-        let node = name_node(&ctx, item.1.start, item.1.end)?.parent()?;
+        let ctx = match self.ctx(item.0, item.1.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let node = match declaration_node(&ctx, &item.1) {
+            None => return None,
+            Some(node) => node,
+        };
         if let Some(body) = node.child_by_field_name("body") {
             let found: Vec<Res> = parse::children(body)
                 .into_iter()
                 .filter(|child| {
-                    ITEMS.contains(&child.kind()) && item_name(&ctx, *child) == Some(name)
+                    return ITEMS.contains(&child.kind()) && item_name(&ctx, *child) == Some(name);
                 })
-                .filter_map(|child| child.child_by_field_name("name"))
-                .map(|name_node| self.decl_res(&ctx, name_node))
+                .filter_map(|child| return child.child_by_field_name("name"))
+                .map(|name_node| return self.decl_res(&ctx, name_node))
                 .collect();
             if !found.is_empty() {
                 return Some(found);
@@ -1336,65 +1554,87 @@ impl Resolver<'_> {
                 found.extend(self.trait_items(parent, name, seen));
             }
         }
-        Some(found)
+        return Some(found);
     }
 
     /// The traits that a bound or a trait reference names.
     fn traits_of_type(&self, ctx: &Ctx, node: Node<'_>) -> Vec<(Src, Decl)> {
-        self.resolve_path(ctx, node)
+        return self
+            .resolve_path(ctx, node)
             .into_iter()
             .filter_map(|res| match res {
-                Res::Item(src, decl) if decl.kind == Kind::Trait => Some((src, decl)),
-                _ => None,
+                Res::Item(src, decl) if decl.kind == Kind::Trait => return Some((src, decl)),
+                Res::Item(..) | Res::Local(_) | Res::Module(..) => return None,
             })
-            .collect()
+            .collect();
     }
 
     /// The type node of a field of a tuple struct or variant.
     fn tuple_field(&self, item: (Src, Decl), position: usize) -> Option<Res> {
-        let ctx = self.ctx(item.0, item.1.file)?;
-        let node = name_node(&ctx, item.1.start, item.1.end)?.parent()?;
-        let body = node.child_by_field_name("body")?;
+        let ctx = match self.ctx(item.0, item.1.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let node = match declaration_node(&ctx, &item.1) {
+            None => return None,
+            Some(node) => node,
+        };
+        let body = match node.child_by_field_name("body") {
+            None => return None,
+            Some(body) => body,
+        };
         if body.kind() != "ordered_field_declaration_list" {
             return None;
         }
         let mut cursor = body.walk();
-        let field = body
+        return body
             .children_by_field_name("type", &mut cursor)
-            .nth(position)?;
-        Some(local(&ctx, field))
+            .nth(position)
+            .map(|field| return local(&ctx, field));
     }
 
     /// The type that a type node names.
     fn ty_from_type(&self, ctx: &Ctx, node: Node<'_>, subst: &Subst) -> Option<Ty> {
-        let _guard = self.guard()?;
+        let _guard = match self.guard() {
+            None => return None,
+            Some(guard) => guard,
+        };
         match node.kind() {
             "abstract_type" | "dynamic_type" => {
-                let traits = self.traits_of_type(ctx, node.child_by_field_name("trait")?);
-                Some(Ty::Bounds(traits))
+                return node
+                    .child_by_field_name("trait")
+                    .map(|bound| return Ty::Bounds(self.traits_of_type(ctx, bound)));
             }
-            "array_type" => Some(Ty::Array(Box::new(
-                self.ty_from_type(ctx, node.child_by_field_name("element")?, subst)
-                    .unwrap_or(Ty::Unknown),
-            ))),
+            "array_type" => {
+                return node.child_by_field_name("element").map(|element| {
+                    let ty = self.ty_from_type(ctx, element, subst);
+                    return Ty::Array(Box::new(ty.unwrap_or(Ty::Unknown)));
+                });
+            }
             "generic_type" => {
-                let base = self.ty_from_type(ctx, node.child_by_field_name("type")?, subst)?;
+                let base = match node
+                    .child_by_field_name("type")
+                    .and_then(|inner| return self.ty_from_type(ctx, inner, subst))
+                {
+                    None => return None,
+                    Some(base) => base,
+                };
                 let item = match base {
-                    Ty::Adt { item, .. } => item,
+                    Ty::Adt(adt) => adt.item,
                     Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => return Some(base),
                 };
                 let args = node
                     .child_by_field_name("type_arguments")
                     .map_or_default(parse::children)
                     .into_iter()
-                    .filter(|arg| arg.kind() != "lifetime")
-                    .map(|arg| self.ty_from_type(ctx, arg, subst).unwrap_or(Ty::Unknown))
+                    .filter(|arg| return arg.kind() != "lifetime")
+                    .map(|arg| return self.ty_from_type(ctx, arg, subst).unwrap_or(Ty::Unknown))
                     .collect();
-                Some(Ty::Adt { args, item })
+                return Some(Ty::Adt(Adt { args, item }));
             }
             "identifier" | "type_identifier" => {
                 let text = ctx.parsed.text_of(node);
-                if let Some((_, ty)) = subst.params.iter().find(|(name, _)| name == text) {
+                if let Some((_, ty)) = subst.params.iter().find(|(name, _)| return name == text) {
                     return Some(ty.clone());
                 }
                 if text == "Self" {
@@ -1402,57 +1642,107 @@ impl Resolver<'_> {
                         subst
                             .self_ty
                             .clone()
-                            .unwrap_or_else(|| self.self_type(ctx, node)),
+                            .unwrap_or_else(|| return self.self_type(ctx, node)),
                     );
                 }
-                let target = self.resolve_path(ctx, node).into_iter().next()?;
-                Some(self.ty_of_res(&target))
+                let target = match self.resolve_path(ctx, node).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return Some(self.ty_of_res(&target));
             }
             "pointer_type" | "reference_type" => {
-                self.ty_from_type(ctx, node.child_by_field_name("type")?, subst)
+                let inner = match node.child_by_field_name("type") {
+                    None => return None,
+                    Some(inner) => inner,
+                };
+                return self.ty_from_type(ctx, inner, subst);
             }
             "scoped_identifier" | "scoped_type_identifier" => {
-                let target = self.resolve_path(ctx, node).into_iter().next()?;
-                Some(self.ty_of_res(&target))
+                let target = match self.resolve_path(ctx, node).into_iter().next() {
+                    None => return None,
+                    Some(target) => target,
+                };
+                return Some(self.ty_of_res(&target));
             }
-            _ => None,
+            _ => return None,
         }
+    }
+
+    /// The type of the field that a field pattern binds. `child` is the bound pattern.
+    fn ty_of_field_pattern(&self, ctx: &Ctx, pattern: Node<'_>, child: Node<'_>) -> Option<Ty> {
+        let name = pattern.child_by_field_name("name").unwrap_or(child);
+        let field = match self
+            .struct_field(ctx, pattern, ctx.parsed.text_of(name))
+            .into_iter()
+            .next()
+        {
+            None => return None,
+            Some(field) => field,
+        };
+        return self.field_type(&field, &Ty::Unknown);
     }
 
     fn ty_of_item(&self, src: Src, decl: Decl) -> Option<Ty> {
         match decl.kind {
             Kind::Const | Kind::Static | Kind::TypeAlias => {
-                let ctx = self.ctx(src, decl.file)?;
-                let item = name_node(&ctx, decl.start, decl.end)?.parent()?;
-                self.ty_from_type(&ctx, item.child_by_field_name("type")?, &Subst::default())
+                let ctx = match self.ctx(src, decl.file) {
+                    None => return None,
+                    Some(ctx) => ctx,
+                };
+                let node = match declaration_node(&ctx, &decl)
+                    .and_then(|item| return item.child_by_field_name("type"))
+                {
+                    None => return None,
+                    Some(node) => node,
+                };
+                return self.ty_from_type(&ctx, node, &Subst::default());
             }
-            Kind::Enum | Kind::Struct | Kind::Union => Some(Ty::Adt {
-                args: Vec::new(),
-                item: (src, decl),
-            }),
-            Kind::Field | Kind::Fn | Kind::Macro | Kind::Method | Kind::Mod => None,
-            Kind::Trait => Some(Ty::Bounds(vec![(src, decl)])),
+            Kind::Enum | Kind::Struct | Kind::Union => {
+                return Some(Ty::Adt(Adt {
+                    args: Vec::new(),
+                    item: (src, decl),
+                }));
+            }
+            Kind::Field | Kind::Fn | Kind::Macro | Kind::Method | Kind::Mod => return None,
+            Kind::Trait => return Some(Ty::Bounds(vec![(src, decl)])),
             Kind::Variant => {
-                let index = self.world.index(src)?;
-                let owner = index.text(decl.owner?);
-                let item = index
+                let index = match self.world.index(src) {
+                    None => return None,
+                    Some(index) => index,
+                };
+                let owner = match decl.owner {
+                    None => return None,
+                    Some(owner) => index.text(owner),
+                };
+                return index
                     .decls_named(owner)
                     .iter()
-                    .find(|item| item.kind == Kind::Enum && item.file == decl.file)
-                    .copied()?;
-                Some(Ty::Adt {
-                    args: Vec::new(),
-                    item: (src, item),
-                })
+                    .find(|item| return item.kind == Kind::Enum && item.file == decl.file)
+                    .map(|item| {
+                        return Ty::Adt(Adt {
+                            args: Vec::new(),
+                            item: (src, *item),
+                        });
+                    });
             }
         }
     }
 
     /// The type of a binding or of a generic parameter.
     fn ty_of_local(&self, def: Def) -> Option<Ty> {
-        let ctx = self.ctx(def.src, def.file)?;
-        let node = name_node(&ctx, def.start, def.end)?;
-        let parent = node.parent()?;
+        let ctx = match self.ctx(def.src, def.file) {
+            None => return None,
+            Some(ctx) => ctx,
+        };
+        let node = match name_node(&ctx, def.start, def.end) {
+            None => return None,
+            Some(node) => node,
+        };
+        let parent = match node.parent() {
+            None => return None,
+            Some(parent) => parent,
+        };
         if parent.kind() == "type_parameter" {
             return Some(self.generic_bounds(&ctx, parent));
         }
@@ -1461,56 +1751,56 @@ impl Resolver<'_> {
         while let Some(scope) = current {
             match scope.kind() {
                 "captured_pattern" | "mut_pattern" | "or_pattern" | "reference_pattern" => {}
-                "field_pattern" => {
-                    let name = scope
-                        .child_by_field_name("name")
-                        .map_or(ctx.parsed.text_of(child), |n| ctx.parsed.text_of(n));
-                    let field = self.struct_field(&ctx, scope, name).into_iter().next()?;
-                    return self.field_type(&field, &Ty::Unknown);
-                }
-                "for_expression" => {
-                    return match self.infer(&ctx, scope.child_by_field_name("value")?) {
-                        Ty::Array(element) => Some(*element),
-                        _ => None,
-                    };
-                }
-                "let_condition" => {
-                    return Some(self.infer(&ctx, scope.child_by_field_name("value")?));
-                }
+                "field_pattern" => return self.ty_of_field_pattern(&ctx, scope, child),
+                "for_expression" => return self.value_type(&ctx, scope).and_then(element_of),
+                "let_condition" => return self.value_type(&ctx, scope),
                 "let_declaration" => {
                     if let Some(type_node) = scope.child_by_field_name("type") {
                         return self.ty_from_type(&ctx, type_node, &Subst::default());
                     }
-                    return Some(self.infer(&ctx, scope.child_by_field_name("value")?));
+                    return self.value_type(&ctx, scope);
                 }
                 "parameter" => {
-                    return self.ty_from_type(
-                        &ctx,
-                        scope.child_by_field_name("type")?,
-                        &Subst::default(),
-                    );
+                    let type_node = match scope.child_by_field_name("type") {
+                        None => return None,
+                        Some(type_node) => type_node,
+                    };
+                    return self.ty_from_type(&ctx, type_node, &Subst::default());
                 }
-                "tuple_struct_pattern" => {
-                    let type_node = scope.child_by_field_name("type")?;
-                    let position = parse::children(scope)
-                        .into_iter()
-                        .filter(|n| *n != type_node)
-                        .position(|n| n == child)?;
-                    let field = self
-                        .resolve_path(&ctx, type_node)
-                        .into_iter()
-                        .find_map(|res| match res {
-                            Res::Item(src, decl) => self.tuple_field((src, decl), position),
-                            _ => None,
-                        })?;
-                    return self.field_type(&field, &Ty::Unknown);
-                }
+                "tuple_struct_pattern" => return self.ty_of_tuple_pattern(&ctx, scope, child),
                 _ => return None,
             }
             child = scope;
             current = scope.parent();
         }
-        None
+        return None;
+    }
+
+    /// The type of the tuple field at the place of `child` in a tuple struct pattern.
+    fn ty_of_tuple_pattern(&self, ctx: &Ctx, pattern: Node<'_>, child: Node<'_>) -> Option<Ty> {
+        let type_node = match pattern.child_by_field_name("type") {
+            None => return None,
+            Some(type_node) => type_node,
+        };
+        let position = match parse::children(pattern)
+            .into_iter()
+            .filter(|part| return *part != type_node)
+            .position(|part| return part == child)
+        {
+            None => return None,
+            Some(position) => position,
+        };
+        let field = match self
+            .resolve_path(ctx, type_node)
+            .into_iter()
+            .find_map(|res| match res {
+                Res::Item(src, decl) => return self.tuple_field((src, decl), position),
+                Res::Local(_) | Res::Module(..) => return None,
+            }) {
+            None => return None,
+            Some(field) => field,
+        };
+        return self.field_type(&field, &Ty::Unknown);
     }
 
     /// A `use` item in a block that brings the name.
@@ -1525,11 +1815,18 @@ impl Resolver<'_> {
         };
         let mut parts = Vec::new();
         index::flatten_use(argument, &ctx.parsed.text, &[], &mut parts);
-        parts
+        return parts
             .into_iter()
-            .filter(|(alias, _)| alias.as_deref() == Some(name))
-            .flat_map(|(_, path)| self.resolve_segments(ctx.src, module, &path))
-            .collect()
+            .filter(|(alias, _)| return alias.as_deref() == Some(name))
+            .flat_map(|(_, path)| return self.resolve_segments(ctx.src, module, &path))
+            .collect();
+    }
+
+    /// The type of the `value` of a node.
+    fn value_type(&self, ctx: &Ctx, node: Node<'_>) -> Option<Ty> {
+        return node
+            .child_by_field_name("value")
+            .map(|value| return self.infer(ctx, value));
     }
 
     /// The variants of an enum with a name.
@@ -1542,34 +1839,31 @@ impl Resolver<'_> {
             None => return Vec::new(),
             Some(index) => index,
         };
-        index
+        return index
             .decls_named(name)
             .iter()
             .filter(|variant| {
-                variant.kind == Kind::Variant
+                return variant.kind == Kind::Variant
                     && variant.owner == Some(decl.name)
-                    && variant.file == decl.file
+                    && variant.file == decl.file;
             })
-            .map(|variant| Res::Item(src, *variant))
-            .collect()
+            .map(|variant| return Res::Item(src, *variant))
+            .collect();
     }
 }
 
 /// A type, as far as the resolver knows it.
 #[derive(Clone, Debug)]
 pub enum Ty {
-    Adt {
-        args: Vec<Ty>,
-        item: (Src, Decl),
-    },
-    Array(Box<Ty>),
+    Adt(Adt),
+    Array(Box<Self>),
     /// A generic parameter, a trait object or `impl Trait`: only the traits are known.
     Bounds(Vec<(Src, Decl)>),
     Unknown,
 }
 
 /// Decrements the depth of the resolver when a step ends.
-struct Guard<'a>(&'a Cell<u32>);
+struct Guard<'depth>(&'depth Cell<u32>);
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
@@ -1596,7 +1890,10 @@ struct Subst {
 pub fn ident_at(parsed: &Parsed, offset: usize) -> Option<Node<'_>> {
     let root = parsed.tree.root_node();
     for at in [offset, offset.saturating_sub(1)] {
-        let node = root.descendant_for_byte_range(at, at)?;
+        let node = match root.descendant_for_byte_range(at, at) {
+            None => return None,
+            Some(node) => node,
+        };
         let kind = node.kind();
         if parse::is_identifier(kind) || matches!(kind, "crate" | "self" | "super") {
             return Some(node);
@@ -1604,45 +1901,70 @@ pub fn ident_at(parsed: &Parsed, offset: usize) -> Option<Node<'_>> {
         if kind == "integer_literal"
             && node
                 .parent()
-                .is_some_and(|p| p.kind() == "field_expression")
+                .is_some_and(|parent| return parent.kind() == "field_expression")
         {
             return Some(node);
         }
     }
-    None
+    return None;
 }
 
 /// The node of a name range.
 #[must_use]
 pub fn name_node(ctx: &Ctx, start: u32, end: u32) -> Option<Node<'_>> {
-    ctx.parsed
+    return ctx
+        .parsed
         .tree
         .root_node()
-        .descendant_for_byte_range(start as usize, end as usize)
+        .descendant_for_byte_range(to_usize(start), to_usize(end));
 }
 
 fn child_module(index: &index::Index, module: ModId, name: &str) -> Option<ModId> {
-    index
-        .module(module)?
-        .children
-        .iter()
-        .copied()
-        .find(|child| {
-            index
-                .module(*child)
-                .is_some_and(|info| index.text(info.name) == name)
-        })
+    let parent = match index.module(module) {
+        None => return None,
+        Some(parent) => parent,
+    };
+    return parent.children.iter().copied().find(|child| {
+        return index
+            .module(*child)
+            .is_some_and(|info| return index.text(info.name) == name);
+    });
 }
 
 /// A binding of the `let` conditions of an `if` or a `while`.
-fn condition_binding<'t>(ctx: &Ctx, condition: Node<'t>, name: &str) -> Option<Node<'t>> {
+fn condition_binding<'tree>(ctx: &Ctx, condition: Node<'tree>, name: &str) -> Option<Node<'tree>> {
     match condition.kind() {
-        "let_chain" => parse::children(condition)
-            .into_iter()
-            .filter_map(|part| condition_binding(ctx, part, name))
-            .next_back(),
-        "let_condition" => pattern_binding(ctx, condition.child_by_field_name("pattern")?, name),
-        _ => None,
+        "let_chain" => {
+            return parse::children(condition)
+                .into_iter()
+                .filter_map(|part| return condition_binding(ctx, part, name))
+                .next_back();
+        }
+        "let_condition" => {
+            let pattern = match condition.child_by_field_name("pattern") {
+                None => return None,
+                Some(pattern) => pattern,
+            };
+            return pattern_binding(ctx, pattern, name);
+        }
+        _ => return None,
+    }
+}
+
+/// The item of a declaration: the parent of its name.
+fn declaration_node<'ctx>(ctx: &'ctx Ctx, decl: &Decl) -> Option<Node<'ctx>> {
+    let name = match name_node(ctx, decl.start, decl.end) {
+        None => return None,
+        Some(name) => name,
+    };
+    return name.parent();
+}
+
+/// The type of the elements of an array.
+fn element_of(ty: Ty) -> Option<Ty> {
+    match ty {
+        Ty::Adt(_) | Ty::Bounds(_) | Ty::Unknown => return None,
+        Ty::Array(element) => return Some(*element),
     }
 }
 
@@ -1652,81 +1974,80 @@ fn exported_macros(index: &index::Index, src: Src, module: ModId, name: &str) ->
         Some(info) if info.parent.is_none() => info,
         Some(_) | None => return Vec::new(),
     };
-    index
+    return index
         .decls_named(name)
         .iter()
-        .filter(|decl| decl.kind == Kind::Macro)
+        .filter(|decl| return decl.kind == Kind::Macro)
         .filter(|decl| {
-            index
+            return index
                 .module(decl.module)
-                .is_some_and(|m| m.crate_id == info.crate_id)
+                .is_some_and(|other| return other.crate_id == info.crate_id);
         })
-        .map(|decl| Res::Item(src, *decl))
-        .collect()
+        .map(|decl| return Res::Item(src, *decl))
+        .collect();
 }
 
 /// The generic parameters of an item, with the arguments of a type.
 fn generic_args(ctx: &Ctx, item: Node<'_>, ty: &Ty) -> Vec<(String, Ty)> {
     let args = match ty {
-        Ty::Adt { args, .. } => args,
+        Ty::Adt(adt) => &adt.args,
         Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => return Vec::new(),
     };
     let params = match item.child_by_field_name("type_parameters") {
         None => return Vec::new(),
         Some(params) => params,
     };
-    parse::children(params)
+    return parse::children(params)
         .into_iter()
-        .filter(|param| param.kind() == "type_parameter")
-        .filter_map(|param| param.child_by_field_name("name"))
+        .filter(|param| return param.kind() == "type_parameter")
+        .filter_map(|param| return param.child_by_field_name("name"))
         .zip(args.iter())
-        .map(|(name, arg)| (ctx.parsed.text_of(name).to_string(), arg.clone()))
-        .collect()
+        .map(|(name, arg)| return (ctx.parsed.text_of(name).to_owned(), arg.clone()))
+        .collect();
 }
 
 /// A generic parameter of an item.
-fn generic_param<'t>(ctx: &Ctx, item: Node<'t>, name: &str) -> Option<Node<'t>> {
-    parse::children(item.child_by_field_name("type_parameters")?)
+fn generic_param<'tree>(ctx: &Ctx, item: Node<'tree>, name: &str) -> Option<Node<'tree>> {
+    return item
+        .child_by_field_name("type_parameters")
+        .map_or_default(parse::children)
         .into_iter()
-        .filter_map(|param| param.child_by_field_name("name"))
-        .find(|param| ctx.parsed.text_of(*param) == name)
+        .filter_map(|param| return param.child_by_field_name("name"))
+        .find(|param| return ctx.parsed.text_of(*param) == name);
 }
 
 /// The arguments of the type of an impl: `impl<T> W<T>` maps `T` to the argument of `W`.
 fn impl_args(ctx: &Ctx, owner: Node<'_>, self_ty: &Ty) -> Vec<(String, Ty)> {
     let args = match self_ty {
-        Ty::Adt { args, .. } => args,
+        Ty::Adt(adt) => &adt.args,
         Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => return Vec::new(),
     };
     let arguments = owner
         .child_by_field_name("type")
-        .and_then(|type_node| type_node.child_by_field_name("type_arguments"));
+        .and_then(|type_node| return type_node.child_by_field_name("type_arguments"));
     let arguments = match arguments {
         None => return Vec::new(),
         Some(arguments) => arguments,
     };
-    parse::children(arguments)
+    return parse::children(arguments)
         .into_iter()
-        .filter(|arg| arg.kind() != "lifetime")
+        .filter(|arg| return arg.kind() != "lifetime")
         .zip(args.iter())
-        .filter(|(arg, _)| arg.kind() == "type_identifier")
-        .map(|(arg, ty)| (ctx.parsed.text_of(arg).to_string(), ty.clone()))
-        .collect()
+        .filter(|(arg, _)| return arg.kind() == "type_identifier")
+        .map(|(arg, ty)| return (ctx.parsed.text_of(arg).to_owned(), ty.clone()))
+        .collect();
 }
 
 /// The `impl` item that starts at a byte offset.
 fn impl_at(ctx: &Ctx, start: u32) -> Option<Node<'_>> {
-    let mut node = ctx
-        .parsed
-        .tree
-        .root_node()
-        .descendant_for_byte_range(start as usize, start as usize)?;
-    loop {
-        if node.kind() == "impl_item" && node.start_byte() == start as usize {
+    let mut current = name_node(ctx, start, start);
+    while let Some(node) = current {
+        if node.kind() == "impl_item" && node.start_byte() == to_usize(start) {
             return Some(node);
         }
-        node = node.parent()?;
+        current = node.parent();
     }
+    return None;
 }
 
 /// True when an identifier is a new binding of a pattern, not a reference.
@@ -1753,52 +2074,60 @@ fn is_binding(ctx: &Ctx, node: Node<'_>) -> bool {
         child = parent;
         current = parent.parent();
     }
-    false
+    return false;
 }
 
-fn item_name<'c>(ctx: &'c Ctx, item: Node<'_>) -> Option<&'c str> {
-    item.child_by_field_name("name")
-        .map(|name| ctx.parsed.text_of(name))
+fn item_name<'ctx>(ctx: &'ctx Ctx, item: Node<'_>) -> Option<&'ctx str> {
+    return item
+        .child_by_field_name("name")
+        .map(|name| return ctx.parsed.text_of(name));
 }
 
 /// A local target: the range of a node in the file of the context.
 fn local(ctx: &Ctx, node: Node<'_>) -> Res {
-    Res::Local(Def {
-        end: offset(node.end_byte()),
+    return Res::Local(Def {
+        end: to_u32(node.end_byte()),
         file: ctx.file,
         src: ctx.src,
-        start: offset(node.start_byte()),
-    })
-}
-
-fn offset(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+        start: to_u32(node.start_byte()),
+    });
 }
 
 /// The largest node with the same range: a tuple field type `W<T>` and not `W`.
 fn outermost_at(node: Node<'_>, def: Def) -> Node<'_> {
     let mut current = node;
     while let Some(parent) = current.parent() {
-        if parent.start_byte() != def.start as usize || parent.end_byte() != def.end as usize {
+        if parent.start_byte() != to_usize(def.start) || parent.end_byte() != to_usize(def.end) {
             break;
         }
         current = parent;
     }
-    current
+    return current;
 }
 
 /// A binding of the parameters of a function or a closure.
-fn parameters_binding<'t>(ctx: &Ctx, parameters: Option<Node<'t>>, name: &str) -> Option<Node<'t>> {
-    parse::children(parameters?)
+fn parameters_binding<'tree>(
+    ctx: &Ctx,
+    parameters: Option<Node<'tree>>,
+    name: &str,
+) -> Option<Node<'tree>> {
+    return parameters
+        .map_or_default(parse::children)
         .into_iter()
         .find_map(|param| match param.kind() {
-            "parameter" => pattern_binding(ctx, param.child_by_field_name("pattern")?, name),
-            _ => pattern_binding(ctx, param, name),
-        })
+            "parameter" => {
+                let pattern = match param.child_by_field_name("pattern") {
+                    None => return None,
+                    Some(pattern) => pattern,
+                };
+                return pattern_binding(ctx, pattern, name);
+            }
+            _ => return pattern_binding(ctx, param, name),
+        });
 }
 
 /// The identifier of a pattern that binds a name.
-fn pattern_binding<'t>(ctx: &Ctx, pattern: Node<'t>, name: &str) -> Option<Node<'t>> {
+fn pattern_binding<'tree>(ctx: &Ctx, pattern: Node<'tree>, name: &str) -> Option<Node<'tree>> {
     let kind = pattern.kind();
     if matches!(kind, "identifier" | "shorthand_field_identifier") {
         let text = ctx.parsed.text_of(pattern);
@@ -1808,20 +2137,20 @@ fn pattern_binding<'t>(ctx: &Ctx, pattern: Node<'t>, name: &str) -> Option<Node<
         let condition = pattern.child_by_field_name("condition");
         return parse::children(pattern)
             .into_iter()
-            .filter(|child| Some(*child) != condition)
-            .find_map(|child| pattern_binding(ctx, child, name));
+            .filter(|child| return Some(*child) != condition)
+            .find_map(|child| return pattern_binding(ctx, child, name));
     }
     if !PATTERNS.contains(&kind) {
         return None;
     }
     let type_node = pattern.child_by_field_name("type");
-    parse::children(pattern)
+    return parse::children(pattern)
         .into_iter()
-        .filter(|child| Some(*child) != type_node)
+        .filter(|child| return Some(*child) != type_node)
         .find_map(|child| match child.kind() {
-            "field_identifier" => None,
-            _ => pattern_binding(ctx, child, name),
-        })
+            "field_identifier" => return None,
+            _ => return pattern_binding(ctx, child, name),
+        });
 }
 
 /// The module that `crate`, `self` or `super` names.
@@ -1829,21 +2158,35 @@ fn special_module(index: &index::Index, module: ModId, keyword: &str) -> Option<
     match keyword {
         "crate" => {
             let mut current = module;
-            while let Some(parent) = index.module(current)?.parent {
-                current = parent;
+            loop {
+                match index.module(current) {
+                    None => return None,
+                    Some(info) => match info.parent {
+                        None => return Some(current),
+                        Some(parent) => current = parent,
+                    },
+                }
             }
-            Some(current)
         }
-        "self" => Some(module),
-        "super" => index.module(module)?.parent,
-        _ => None,
+        "self" => return Some(module),
+        "super" => {
+            let info = match index.module(module) {
+                None => return None,
+                Some(info) => info,
+            };
+            return info.parent;
+        }
+        _ => return None,
     }
 }
 
 /// The path before a name in a `use` tree: `use a::{b, c::d}` gives `a` for `b` and for `c`.
 /// `None` outside a `use` tree, and for the later segments of a scoped path.
 fn use_prefix(ctx: &Ctx, node: Node<'_>) -> Option<Vec<String>> {
-    let parent = node.parent()?;
+    let parent = match node.parent() {
+        None => return None,
+        Some(parent) => parent,
+    };
     if matches!(
         parent.kind(),
         "scoped_identifier" | "scoped_use_list" | "use_wildcard"
@@ -1873,5 +2216,5 @@ fn use_prefix(ctx: &Ctx, node: Node<'_>) -> Option<Vec<String>> {
         child = scope;
         current = scope.parent();
     }
-    None
+    return None;
 }

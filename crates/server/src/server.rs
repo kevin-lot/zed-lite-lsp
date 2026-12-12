@@ -1,13 +1,13 @@
 //! The LSP loop over stdio. One thread handles the messages in order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
+use std::str::{self, FromStr as _};
 use std::time::Instant;
 
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
     Notification as _,
@@ -22,16 +22,24 @@ use lsp_types::{
     GotoDefinitionResponse, InitializeParams, Location, OneOf, PositionEncodingKind, Range,
     ReferenceParams, Registration, RegistrationParams, RenameOptions, RenameParams,
     ServerCapabilities, TextDocumentPositionParams, TextDocumentSyncCapability,
-    TextDocumentSyncKind, TextEdit, Uri, WorkspaceEdit,
+    TextDocumentSyncKind, TextEdit, Uri, WorkDoneProgressOptions,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
+use crate::console::{self, Elapsed};
 use crate::line_index::LineIndex;
+use crate::offset::to_usize;
 use crate::query::{self, Loc};
 use crate::world::World;
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+// `ErrorCode` of `lsp_server` converts to a number only with `as`.
+const INVALID_PARAMS: i32 = -32602;
+const METHOD_NOT_FOUND: i32 = -32601;
+const REQUEST_FAILED: i32 = -32803;
+
+type ServerResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 /// The state of the server between two messages.
 struct State {
@@ -44,84 +52,104 @@ impl State {
     fn answer(&self, request: Request) -> Response {
         let id = request.id.clone();
         let result = match request.method.as_str() {
-            GotoDefinition::METHOD => params(request).map(|p| self.definition(&p)).and_then(json),
+            GotoDefinition::METHOD => params(request)
+                .map(|asked| return self.definition(&asked))
+                .and_then(to_json),
             PrepareRenameRequest::METHOD => params(request)
-                .map(|p| self.prepare_rename(&p))
-                .and_then(json),
-            References::METHOD => params(request).map(|p| self.references(&p)).and_then(json),
-            Rename::METHOD => match params(request).map(|p| self.rename(&p)) {
-                Ok(Ok(edit)) => json(edit),
-                Ok(Err(message)) => return error(id, ErrorCode::RequestFailed, message),
+                .map(|asked| return self.prepare_rename(&asked))
+                .and_then(to_json),
+            References::METHOD => params(request)
+                .map(|asked| return self.references(&asked))
+                .and_then(to_json),
+            Rename::METHOD => match params(request).map(|asked| return self.rename(&asked)) {
+                Ok(Ok(edit)) => Ok(edit),
+                Ok(Err(message)) => return error(id, REQUEST_FAILED, message),
                 Err(message) => Err(message),
             },
             _ => {
                 return error(
                     id,
-                    ErrorCode::MethodNotFound,
+                    METHOD_NOT_FOUND,
                     format!("unknown method {}", request.method),
                 );
             }
         };
         match result {
-            Err(message) => error(id, ErrorCode::InvalidParams, message),
-            Ok(value) => Response::new_ok(id, value),
+            Err(message) => return error(id, INVALID_PARAMS, message),
+            Ok(value) => return Response::new_ok(id, value),
         }
     }
 
     fn definition(&self, params: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
-        let (path, offset) = self.offset(&params.text_document_position_params)?;
+        let (path, offset) = match self.offset(&params.text_document_position_params) {
+            None => return None,
+            Some(value) => value,
+        };
         let locations = self.locations(query::definition(&self.world, &path, offset));
-        Some(GotoDefinitionResponse::Array(locations))
+        return Some(GotoDefinitionResponse::Array(locations));
     }
 
     /// Converts byte ranges to LSP locations. Each file is read once.
     fn locations(&self, locs: Vec<Loc>) -> Vec<Location> {
         let mut texts: HashMap<PathBuf, Option<(String, LineIndex)>> = HashMap::new();
-        locs.into_iter()
+        return locs
+            .into_iter()
             .filter_map(|loc| {
                 let entry = texts.entry(loc.path.clone()).or_insert_with(|| {
-                    let text = self.world.text(&loc.path)?;
+                    let text = match self.world.text(&loc.path) {
+                        None => return None,
+                        Some(text) => text,
+                    };
                     let index = LineIndex::new(&text, self.utf8);
-                    Some((text, index))
+                    return Some((text, index));
                 });
-                let (text, index) = entry.as_ref()?;
-                Some(Location {
+                let (text, index) = match entry.as_ref() {
+                    None => return None,
+                    Some(value) => value,
+                };
+                let uri = match path_to_uri(&loc.path) {
+                    None => return None,
+                    Some(uri) => uri,
+                };
+                return Some(Location {
                     range: Range {
-                        end: index.position(text, loc.end as usize),
-                        start: index.position(text, loc.start as usize),
+                        end: index.position(text, to_usize(loc.end)),
+                        start: index.position(text, to_usize(loc.start)),
                     },
-                    uri: path_to_uri(&loc.path)?,
-                })
+                    uri,
+                });
             })
-            .collect()
+            .collect();
     }
 
     fn notify(&mut self, notification: Notification) {
         match notification.method.as_str() {
             DidChangeTextDocument::METHOD => {
-                if let Ok(p) = notification
+                if let Ok(changed) = notification
                     .extract::<DidChangeTextDocumentParams>(DidChangeTextDocument::METHOD)
                 {
-                    let text = p
+                    let text = changed
                         .content_changes
                         .into_iter()
                         .last()
-                        .map(|change| change.text);
-                    if let (Some(path), Some(text)) = (uri_to_path(&p.text_document.uri), text) {
+                        .map(|change| return change.text);
+                    if let (Some(path), Some(text)) =
+                        (uri_to_path(&changed.text_document.uri), text)
+                    {
                         self.world.open(&path, text);
                     }
                 }
             }
             DidChangeWatchedFiles::METHOD => {
-                if let Ok(p) = notification
+                if let Ok(changed) = notification
                     .extract::<DidChangeWatchedFilesParams>(DidChangeWatchedFiles::METHOD)
                 {
-                    for change in p.changes {
+                    for change in changed.changes {
                         let path = match uri_to_path(&change.uri) {
                             None => continue,
                             Some(path) => path,
                         };
-                        match path.file_name().and_then(|name| name.to_str()) {
+                        match path.file_name().and_then(|name| return name.to_str()) {
                             Some("Cargo.lock" | "Cargo.toml") => {
                                 self.world.reload_dependencies(&path);
                             }
@@ -131,19 +159,19 @@ impl State {
                 }
             }
             DidCloseTextDocument::METHOD => {
-                if let Ok(p) =
+                if let Ok(document) =
                     notification.extract::<DidCloseTextDocumentParams>(DidCloseTextDocument::METHOD)
-                    && let Some(path) = uri_to_path(&p.text_document.uri)
+                    && let Some(path) = uri_to_path(&document.text_document.uri)
                 {
                     self.world.close(&path);
                 }
             }
             DidOpenTextDocument::METHOD => {
-                if let Ok(p) =
+                if let Ok(document) =
                     notification.extract::<DidOpenTextDocumentParams>(DidOpenTextDocument::METHOD)
-                    && let Some(path) = uri_to_path(&p.text_document.uri)
+                    && let Some(path) = uri_to_path(&document.text_document.uri)
                 {
-                    self.world.open(&path, p.text_document.text);
+                    self.world.open(&path, document.text_document.text);
                 }
             }
             _ => {}
@@ -152,35 +180,60 @@ impl State {
 
     /// The file and the byte offset of a position.
     fn offset(&self, params: &TextDocumentPositionParams) -> Option<(PathBuf, usize)> {
-        let path = uri_to_path(&params.text_document.uri)?;
-        let text = self.world.text(&path)?;
-        let offset = LineIndex::new(&text, self.utf8).offset(&text, params.position)?;
-        Some((path, offset))
+        let path = match uri_to_path(&params.text_document.uri) {
+            None => return None,
+            Some(path) => path,
+        };
+        let text = match self.world.text(&path) {
+            None => return None,
+            Some(text) => text,
+        };
+        let offset = match LineIndex::new(&text, self.utf8).offset(&text, params.position) {
+            None => return None,
+            Some(offset) => offset,
+        };
+        return Some((path, offset));
     }
 
     fn prepare_rename(&self, params: &TextDocumentPositionParams) -> Option<Range> {
-        let (path, offset) = self.offset(params)?;
-        let loc = query::prepare_rename(&self.world, &path, offset)?;
-        self.locations(vec![loc])
+        let (path, offset) = match self.offset(params) {
+            None => return None,
+            Some(value) => value,
+        };
+        let loc = match query::prepare_rename(&self.world, &path, offset) {
+            None => return None,
+            Some(loc) => loc,
+        };
+        return self
+            .locations(vec![loc])
             .into_iter()
             .next()
-            .map(|location| location.range)
+            .map(|location| return location.range);
     }
 
     fn references(&self, params: &ReferenceParams) -> Option<Vec<Location>> {
-        let (path, offset) = self.offset(&params.text_document_position)?;
+        let (path, offset) = match self.offset(&params.text_document_position) {
+            None => return None,
+            Some(value) => value,
+        };
         let include = params.context.include_declaration;
-        Some(self.locations(query::references(&self.world, &path, offset, include)))
+        return Some(self.locations(query::references(&self.world, &path, offset, include)));
     }
 
-    fn rename(&self, params: &RenameParams) -> std::result::Result<WorkspaceEdit, String> {
-        let (path, offset) = self
+    fn rename(&self, params: &RenameParams) -> Result<Value, String> {
+        let (path, offset) = match self
             .offset(&params.text_document_position)
-            .ok_or("the position is not in an indexed file")?;
-        let edits = query::rename(&self.world, &path, offset, &params.new_name)?;
-        // `WorkspaceEdit` asks for a map by `Uri`, and the server never changes a key.
-        #[allow(clippy::mutable_key_type)]
-        let mut changes = HashMap::new();
+            .ok_or("the position is not in an indexed file")
+        {
+            Err(error) => return Err(error.into()),
+            Ok(value) => value,
+        };
+        let edits = match query::rename(&self.world, &path, offset, &params.new_name) {
+            Err(error) => return Err(error),
+            Ok(edits) => edits,
+        };
+        // The map of a `WorkspaceEdit`, by the text of the `Uri`: a `Uri` is not a safe key.
+        let mut changes: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
         // One call: `locations` reads each file once.
         for location in self.locations(edits.into_values().flatten().collect()) {
             let edit = TextEdit {
@@ -188,14 +241,11 @@ impl State {
                 range: location.range,
             };
             changes
-                .entry(location.uri)
-                .or_insert_with(Vec::new)
+                .entry(location.uri.as_str().to_owned())
+                .or_default()
                 .push(edit);
         }
-        Ok(WorkspaceEdit {
-            changes: Some(changes),
-            ..WorkspaceEdit::default()
-        })
+        return Ok(json!({ "changes": changes }));
     }
 }
 
@@ -208,31 +258,51 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
             text.push(char::from(byte));
             continue;
         }
-        let _ = write!(text, "%{byte:02X}");
+        if write!(text, "%{byte:02X}").is_err() {
+            return None;
+        }
     }
-    Uri::from_str(&text).ok()
+    return Uri::from_str(&text).ok();
 }
 
 /// Runs the server until the client sends `exit`.
-pub fn run() -> Result<()> {
+///
+/// # Errors
+///
+/// When the connection with the client fails, or when its first message is not valid.
+pub fn run() -> ServerResult {
     let (connection, io_threads) = Connection::stdio();
-    serve(&connection)?;
+    if let Err(error) = serve(&connection) {
+        return Err(error);
+    }
     drop(connection);
-    io_threads.join()?;
-    Ok(())
+    if let Err(error) = io_threads.join() {
+        return Err(error.into());
+    }
+    return Ok(());
 }
 
 /// Serves one client on a connection. The tests use an in-memory connection.
-pub fn serve(connection: &Connection) -> Result<()> {
-    let (id, params) = connection.initialize_start()?;
-    let params: InitializeParams = serde_json::from_value(params)?;
+///
+/// # Errors
+///
+/// When the connection with the client fails, or when its first message is not valid.
+pub fn serve(connection: &Connection) -> ServerResult {
+    let (id, params) = match connection.initialize_start() {
+        Err(error) => return Err(error.into()),
+        Ok(value) => value,
+    };
+    let params: InitializeParams = match serde_json::from_value(params) {
+        Err(error) => return Err(error.into()),
+        Ok(params) => params,
+    };
     let utf8 = params
         .capabilities
         .general
         .as_ref()
-        .and_then(|general| general.position_encodings.as_ref())
-        .is_some_and(|encodings| encodings.contains(&PositionEncodingKind::UTF8));
-    let result = serde_json::json!({
+        .and_then(|general| return general.position_encodings.as_ref())
+        .is_some_and(|encodings| return encodings.contains(&PositionEncodingKind::UTF8));
+    let result = json!({
         "capabilities": capabilities(utf8),
         "serverInfo": { "name": "zed-lite-lsp", "version": env!("CARGO_PKG_VERSION") },
     });
@@ -240,10 +310,12 @@ pub fn serve(connection: &Connection) -> Result<()> {
         .capabilities
         .workspace
         .as_ref()
-        .and_then(|workspace| workspace.did_change_watched_files.as_ref())
-        .and_then(|watched| watched.dynamic_registration)
+        .and_then(|workspace| return workspace.did_change_watched_files.as_ref())
+        .and_then(|watched| return watched.dynamic_registration)
         .unwrap_or(false);
-    connection.initialize_finish(id, result)?;
+    if let Err(error) = connection.initialize_finish(id, result) {
+        return Err(error.into());
+    }
     let mut state = State {
         utf8,
         world: World::default(),
@@ -252,119 +324,172 @@ pub fn serve(connection: &Connection) -> Result<()> {
         if let Some(path) = uri_to_path(&folder.uri) {
             let start = Instant::now();
             state.world.add_root(&path);
-            eprintln!(
-                "zed-lite-lsp: indexed {} in {:?}",
+            console::error(&format!(
+                "zed-lite-lsp: indexed {} in {}",
                 path.display(),
-                start.elapsed()
-            );
+                Elapsed(start.elapsed())
+            ));
         }
     }
-    if watch {
-        register_watcher(connection)?;
+    if watch && let Err(error) = register_watcher(connection) {
+        return Err(error);
     }
     for message in &connection.receiver {
         match message {
             Message::Notification(notification) => state.notify(notification),
             Message::Request(request) => {
-                if connection.handle_shutdown(&request)? {
+                let ended = match connection.handle_shutdown(&request) {
+                    Err(error) => return Err(error.into()),
+                    Ok(ended) => ended,
+                };
+                if ended {
                     return Ok(());
                 }
-                connection
+                if let Err(error) = connection
                     .sender
-                    .send(Message::Response(state.answer(request)))?;
+                    .send(Message::Response(state.answer(request)))
+                {
+                    return Err(error.into());
+                }
             }
             Message::Response(_) => {}
         }
     }
-    Ok(())
+    return Ok(());
 }
 
 /// The path of a file URI.
 pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
-    let text = uri.as_str().strip_prefix("file://")?;
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = bytes
-            .get(at + 1..at + 3)
-            .and_then(|hex| std::str::from_utf8(hex).ok());
-        let value = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match (bytes[at], value) {
-            (b'%', Some(value)) => {
-                decoded.push(value);
-                at += 3;
-            }
-            (byte, _) => {
-                decoded.push(byte);
-                at += 1;
-            }
-        }
+    let text = match uri.as_str().strip_prefix("file://") {
+        None => return None,
+        Some(text) => text,
+    };
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((byte, tail)) = rest.split_first() {
+        let escaped = tail
+            .split_at_checked(2)
+            .filter(|_| return *byte == b'%')
+            .and_then(|(hex, after)| return hex_byte(hex).map(|value| return (value, after)));
+        let (value, after) = escaped.unwrap_or((*byte, tail));
+        decoded.push(value);
+        rest = after;
     }
-    Some(PathBuf::from(String::from_utf8(decoded).ok()?))
+    return String::from_utf8(decoded).ok().map(PathBuf::from);
 }
 
 fn capabilities(utf8: bool) -> ServerCapabilities {
-    ServerCapabilities {
+    return ServerCapabilities {
         definition_provider: Some(OneOf::Left(true)),
         position_encoding: Some(encoding(utf8)),
         references_provider: Some(OneOf::Left(true)),
         rename_provider: Some(OneOf::Right(RenameOptions {
             prepare_provider: Some(true),
-            work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+            work_done_progress_options: WorkDoneProgressOptions::default(),
         })),
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         ..ServerCapabilities::default()
-    }
+    };
 }
 
-fn encoding(utf8: bool) -> PositionEncodingKind {
+const fn encoding(utf8: bool) -> PositionEncodingKind {
     if utf8 {
         return PositionEncodingKind::UTF8;
     }
-    PositionEncodingKind::UTF16
+    return PositionEncodingKind::UTF16;
 }
 
-fn error(id: RequestId, code: ErrorCode, message: String) -> Response {
-    Response::new_err(id, code as i32, message)
+fn error(id: RequestId, code: i32, message: String) -> Response {
+    return Response::new_err(id, code, message);
 }
 
-fn json<T: Serialize>(value: T) -> std::result::Result<serde_json::Value, String> {
-    serde_json::to_value(value).map_err(|err| err.to_string())
+/// The byte of two hexadecimal digits.
+fn hex_byte(digits: &[u8]) -> Option<u8> {
+    let text = match str::from_utf8(digits) {
+        Err(_) => return None,
+        Ok(text) => text,
+    };
+    return u8::from_str_radix(text, 16).ok();
 }
 
-fn params<T: DeserializeOwned>(request: Request) -> std::result::Result<T, String> {
-    serde_json::from_value(request.params).map_err(|err| err.to_string())
+fn params<T>(request: Request) -> Result<T, String>
+where
+    T: DeserializeOwned,
+{
+    return serde_json::from_value(request.params).map_err(|err| return err.to_string());
 }
 
 /// Asks the client to tell the server about the Rust and Cargo files that change on disk.
-fn register_watcher(connection: &Connection) -> Result<()> {
+fn register_watcher(connection: &Connection) -> ServerResult {
     let watchers = ["**/*.rs", "**/Cargo.lock", "**/Cargo.toml"]
-        .map(|glob| FileSystemWatcher {
-            glob_pattern: GlobPattern::String(glob.to_string()),
-            kind: None,
+        .map(|glob| {
+            return FileSystemWatcher {
+                glob_pattern: GlobPattern::String(glob.to_owned()),
+                kind: None,
+            };
         })
         .to_vec();
     let options = DidChangeWatchedFilesRegistrationOptions { watchers };
+    let register_options = match serde_json::to_value(options) {
+        Err(error) => return Err(error.into()),
+        Ok(register_options) => register_options,
+    };
     let params = RegistrationParams {
         registrations: vec![Registration {
-            id: "zed-lite-lsp-watcher".to_string(),
-            method: DidChangeWatchedFiles::METHOD.to_string(),
-            register_options: Some(serde_json::to_value(options)?),
+            id: "zed-lite-lsp-watcher".to_owned(),
+            method: DidChangeWatchedFiles::METHOD.to_owned(),
+            register_options: Some(register_options),
         }],
     };
     let request = Request::new(
-        RequestId::from("register-watcher".to_string()),
-        RegisterCapability::METHOD.to_string(),
+        RequestId::from("register-watcher".to_owned()),
+        RegisterCapability::METHOD.to_owned(),
         params,
     );
-    connection.sender.send(Message::Request(request))?;
-    Ok(())
+    if let Err(error) = connection.sender.send(Message::Request(request)) {
+        return Err(error.into());
+    }
+    return Ok(());
+}
+
+fn to_json<T>(value: T) -> Result<Value, String>
+where
+    T: Serialize,
+{
+    return serde_json::to_value(value).map_err(|err| return err.to_string());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_have_the_codes_of_the_protocol() {
+        let state = State {
+            utf8: true,
+            world: World::with_registries(Vec::new()),
+        };
+        let code = |method: &str, params: Value| {
+            let request = Request::new(RequestId::from(1_i32), method.to_owned(), params);
+            return state.answer(request).response_result.unwrap_err().code;
+        };
+        assert_eq!(code("unknown", Value::Null), -32_601_i32);
+        assert_eq!(code(GotoDefinition::METHOD, Value::Null), -32_602_i32);
+        let rename = json!({
+            "newName": "name",
+            "position": { "character": 0_i32, "line": 0_i32 },
+            "textDocument": { "uri": "file:///missing.rs" },
+        });
+        assert_eq!(code(Rename::METHOD, rename), -32_803_i32);
+    }
+
+    #[test]
+    fn uri_decodes_the_escapes() {
+        let uri = Uri::from_str("file:///a%C3%A9b").unwrap();
+        assert_eq!(uri_to_path(&uri).unwrap(), Path::new("/a\u{e9}b"));
+        assert_eq!(hex_byte(b"C3"), Some(0xC3));
+        assert_eq!(hex_byte(b"zz"), None);
+    }
 
     #[test]
     fn uri_round_trip_keeps_special_characters() {

@@ -16,25 +16,30 @@ impl zed::Extension for LiteLsp {
         // A path in the settings wins: `lsp.zed-lite-lsp.binary.path`.
         let binary = LspSettings::for_worktree(id.as_ref(), worktree)
             .ok()
-            .and_then(|settings| settings.binary);
-        let configured = binary.as_ref().and_then(|binary| binary.path.clone());
+            .and_then(|settings| return settings.binary);
+        let configured = binary
+            .as_ref()
+            .and_then(|binary| return binary.path.clone());
         let args = binary
-            .and_then(|binary| binary.arguments)
+            .and_then(|binary| return binary.arguments)
             .unwrap_or_default();
-        let command = configured
-            .or_else(|| worktree.which(BINARY))
-            .ok_or_else(|| {
-                format!("{BINARY} is not on the PATH: run `cargo install --path crates/server`")
-            })?;
-        Ok(zed::Command {
+        let command = match configured.or_else(|| return worktree.which(BINARY)) {
+            None => {
+                return Err(format!(
+                    "{BINARY} is not on the PATH: run `cargo install --path crates/server`"
+                ));
+            }
+            Some(command) => command,
+        };
+        return Ok(zed::Command {
             args,
             command,
             env: worktree.shell_env(),
-        })
+        });
     }
 
     fn new() -> Self {
-        LiteLsp
+        return Self;
     }
 }
 

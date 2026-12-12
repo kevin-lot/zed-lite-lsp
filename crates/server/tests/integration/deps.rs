@@ -1,14 +1,11 @@
 //! Dependencies from a temporary Cargo registry: versions, renames, library paths and the
 //! files of a dependency that the editor opens.
 
-// In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
-#[cfg(test)]
-mod common;
-
 use std::fs;
 
-use common::Project;
 use zed_lite_lsp::query;
+
+use crate::common::Project;
 
 const LOCK_HEAD: &str = "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
 
@@ -33,7 +30,7 @@ fn a_crlf_file_of_a_dependency_still_gives_answers() {
     // The editor sends LF line ends.
     project
         .world
-        .open(&lib, "mod api;\npub use api::Api;\n".to_string());
+        .open(&lib, "mod api;\npub use api::Api;\n".to_owned());
     assert_eq!(
         project.definition("registry/index/dep-1.0.0/src/lib.rs", "pub use api::Api"),
         ["dep-1.0.0/src/api.rs"]
@@ -76,8 +73,8 @@ fn a_file_outside_a_project_is_a_root_alone() {
         ("project/src/lib.rs", "\n"),
     ]);
     let notes = project.path("loose/notes.rs");
-    project.world.open(&notes, "fn f() {}\n".to_string());
-    let root = project.world.roots.last().unwrap();
+    project.world.open(&notes, "fn f() {}\n".to_owned());
+    let root = project.world.roots().last().unwrap();
     assert_eq!(root.dir, notes);
     assert_eq!(root.index.stats().files, 1);
 }
@@ -206,7 +203,7 @@ fn an_open_file_of_a_dependency_makes_no_root_and_cannot_be_renamed() {
     ]);
     let lib = project.path("registry/index/dep-1.0.0/src/lib.rs");
     project.world.open(&lib, fs::read_to_string(&lib).unwrap());
-    assert_eq!(project.world.roots.len(), 1);
+    assert_eq!(project.world.roots().len(), 1);
     // Go to Definition works in the file of the dependency.
     assert_eq!(
         project.definition("registry/index/dep-1.0.0/src/lib.rs", "pub use api::Api"),
@@ -214,13 +211,13 @@ fn an_open_file_of_a_dependency_makes_no_root_and_cannot_be_renamed() {
     );
     let text = fs::read_to_string(&lib).unwrap();
     let offset = text.find("Api").unwrap();
-    assert!(query::rename(&project.world, &lib, offset, "Other").is_err());
+    query::rename(&project.world, &lib, offset, "Other").unwrap_err();
 }
 
 fn registry_package(name: &str, version: &str) -> String {
-    format!(
+    return format!(
         "\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
-    )
+    );
 }
 
 #[test]
