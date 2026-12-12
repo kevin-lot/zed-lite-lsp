@@ -103,15 +103,17 @@ its parts one at a time.
    follow them. The task `hardening:fix-code` does not run here: fix each finding of
    `mise run check` yourself.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
-   than the version in mise.toml, change it there (for rust, also `rust-version` in
-   Cargo.toml and extension/Cargo.toml: major.minor only). Run `mise lock --platform linux-x64` (the checksums of mise.lock), then
-   `mise install`, then `mise run check` until it passes (new lints). Commit each tool, with
-   mise.toml and mise.lock, with the message "build(deps): <tool> <version>".
-3. Run `cargo update`, for the server and for the extension. If a Cargo.lock changes, run `mise run check`. When it passes, commit with
-   the message "build(deps): update the dependencies to their compatible versions".
-4. Run `cargo update --dry-run --verbose`, for the server and for the extension. Each line "Unchanged <crate> … (available: …)" whose
-   crate is in `crates/server/Cargo.toml` or `extension/Cargo.toml` is a major update. Do them one at a time (crates of one
-   family, like tree-sitter and tree-sitter-rust, together):
+   than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml and
+   extension/Cargo.toml: major.minor only). Run `mise lock --platform linux-x64` (the checksums
+   of mise.lock), then `mise install`, then `mise run check` until it passes (new lints). Commit
+   each tool, with mise.toml and mise.lock, with the message "build(deps): <tool> <version>".
+3. Run `cargo update`, for the server and for the extension. If a Cargo.lock changes, run
+   `mise run check`. When it passes, commit with the message "build(deps): update the dependencies to
+   their compatible versions".
+4. Run `cargo update --dry-run --verbose`, for the server and for the extension. Each
+   line "Unchanged <crate> … (available: …)" whose crate is in `crates/server/Cargo.toml` or
+   `extension/Cargo.toml` is a major update. Do them one at a time (crates of one family, like
+   tree-sitter and tree-sitter-rust, together):
    - Change the version in the Cargo.toml.
    - Read the changes of the crate in its source under ~/.cargo/registry (CHANGELOG, renamed
      items) and fix the code.
