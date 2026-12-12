@@ -113,12 +113,15 @@ pub struct Resolver<'world> {
 impl<'world> Resolver<'world> {
     /// The parse of a file of an index.
     pub fn ctx(&self, src: Src, file: FileId) -> Option<Ctx> {
-        if let Some(parsed) = self.cache.borrow().get(&(src, file)) {
-            return Some(Ctx {
-                file,
-                parsed: Rc::clone(parsed),
-                src,
-            });
+        match self.cache.borrow().get(&(src, file)) {
+            None => {}
+            Some(parsed) => {
+                return Some(Ctx {
+                    file,
+                    parsed: Rc::clone(parsed),
+                    src,
+                });
+            }
         }
         let index = match self.world.index(src) {
             None => return None,
@@ -311,17 +314,24 @@ impl<'world> Resolver<'world> {
             if kind == "let_declaration"
                 && ns == Ns::Any
                 && statement.end_byte() <= node.start_byte()
-                && let Some(found) = statement
+            {
+                match statement
                     .child_by_field_name("pattern")
                     .and_then(|pattern| return pattern_binding(ctx, pattern, name))
-            {
-                binding = Some(found);
+                {
+                    None => {}
+                    Some(found) => {
+                        binding = Some(found);
+                    }
+                }
             }
-            if ITEMS.contains(&kind)
-                && item_name(ctx, statement) == Some(name)
-                && let Some(name_node) = statement.child_by_field_name("name")
-            {
-                item = vec![self.decl_res(ctx, name_node)];
+            if ITEMS.contains(&kind) && item_name(ctx, statement) == Some(name) {
+                match statement.child_by_field_name("name") {
+                    None => {}
+                    Some(name_node) => {
+                        item = vec![self.decl_res(ctx, name_node)];
+                    }
+                }
             }
             if kind == "use_declaration" && item.is_empty() {
                 item = self.use_in_block(ctx, statement, name);
@@ -430,15 +440,17 @@ impl<'world> Resolver<'world> {
             None => return None,
             Some(index) => index,
         };
-        if let Some(module) = index.crate_named(name) {
-            return Some(Res::Module(src, module));
+        match index.crate_named(name) {
+            None => {}
+            Some(module) => return Some(Res::Module(src, module)),
         }
         let root = match self.world.index(Src::Root(self.root)) {
             None => return None,
             Some(root) => root,
         };
-        if let Some(module) = root.crate_named(name) {
-            return Some(Res::Module(Src::Root(self.root), module));
+        match root.crate_named(name) {
+            None => {}
+            Some(module) => return Some(Res::Module(Src::Root(self.root), module)),
         }
         return self
             .world
@@ -549,10 +561,11 @@ impl<'world> Resolver<'world> {
                     continue;
                 }
                 for res in self.lookup(&ctx, ident, ctx.parsed.text_of(ident), Ns::Type) {
-                    if let Res::Item(src, decl) = res
-                        && decl.kind == Kind::Trait
-                    {
-                        found.push((src, decl));
+                    match res {
+                        Res::Item(src, decl) if decl.kind == Kind::Trait => {
+                            found.push((src, decl));
+                        }
+                        Res::Item(..) | Res::Local(_) | Res::Module(..) => {}
                     }
                 }
             }
@@ -601,8 +614,9 @@ impl<'world> Resolver<'world> {
         if !matches!(decl.kind, Kind::Struct | Kind::Union | Kind::Variant) {
             return Vec::new();
         }
-        if let Ok(position) = name.parse::<usize>() {
-            return self.tuple_field(item, position).into_iter().collect();
+        match name.parse::<usize>() {
+            Err(_) => {}
+            Ok(position) => return self.tuple_field(item, position).into_iter().collect(),
         }
         let index = match self.world.index(src) {
             None => return Vec::new(),
@@ -624,14 +638,17 @@ impl<'world> Resolver<'world> {
     fn first_segment(&self, ctx: &Ctx, node: Node<'_>, ns: Ns) -> Vec<Res> {
         let text = ctx.parsed.text_of(node);
         let prefix = use_prefix(ctx, node);
-        if let Some(prefix) = prefix {
-            let module = match self.module_at(ctx, node) {
-                None => return Vec::new(),
-                Some(module) => module,
-            };
-            let mut segments = prefix;
-            segments.push(text.to_owned());
-            return self.resolve_segments(ctx.src, module, &segments);
+        match prefix {
+            None => {}
+            Some(prefix) => {
+                let module = match self.module_at(ctx, node) {
+                    None => return Vec::new(),
+                    Some(module) => module,
+                };
+                let mut segments = prefix;
+                segments.push(text.to_owned());
+                return self.resolve_segments(ctx.src, module, &segments);
+            }
         }
         match text {
             "Self" => return self.self_item(ctx, node).into_iter().collect(),
@@ -671,8 +688,11 @@ impl<'world> Resolver<'world> {
         };
         let mut params = Vec::new();
         let owner = item.parent().and_then(|node| return node.parent());
-        if let Some(owner) = owner.filter(|owner| return owner.kind() == "impl_item") {
-            params = impl_args(&ctx, owner, self_ty);
+        match owner.filter(|owner| return owner.kind() == "impl_item") {
+            None => {}
+            Some(owner) => {
+                params = impl_args(&ctx, owner, self_ty);
+            }
         }
         let subst = Subst {
             params,
@@ -692,17 +712,20 @@ impl<'world> Resolver<'world> {
             .into_iter()
             .collect::<Vec<_>>();
         let item = param.parent().and_then(|node| return node.parent());
-        if let (Some(item), Some(name)) = (item, name) {
-            for clause in parse::children(item)
-                .into_iter()
-                .filter(|child| return child.kind() == "where_clause")
-            {
-                for predicate in parse::children(clause) {
-                    let left = predicate
-                        .child_by_field_name("left")
-                        .map(|node| return ctx.parsed.text_of(node));
-                    if left == Some(name) {
-                        bounds.extend(predicate.child_by_field_name("bounds"));
+        match (item, name) {
+            (None, _) | (_, None) => {}
+            (Some(item), Some(name)) => {
+                for clause in parse::children(item)
+                    .into_iter()
+                    .filter(|child| return child.kind() == "where_clause")
+                {
+                    for predicate in parse::children(clause) {
+                        let left = predicate
+                            .child_by_field_name("left")
+                            .map(|node| return ctx.parsed.text_of(node));
+                        if left == Some(name) {
+                            bounds.extend(predicate.child_by_field_name("bounds"));
+                        }
                     }
                 }
             }
@@ -955,8 +978,9 @@ impl<'world> Resolver<'world> {
     /// progress gives nothing: it stops the cycles of `use` paths.
     fn lookup_in_module(&self, src: Src, module: ModId, name: &str) -> Vec<Res> {
         let key = (src, module, name.to_owned());
-        if let Some(done) = self.lookups.borrow().get(&key) {
-            return done.clone().unwrap_or_default();
+        match self.lookups.borrow().get(&key) {
+            None => {}
+            Some(done) => return done.clone().unwrap_or_default(),
         }
         self.lookups.borrow_mut().insert(key.clone(), None);
         let found = self.lookup_through_globs(src, module, name, &mut HashSet::new());
@@ -1261,8 +1285,11 @@ impl<'world> Resolver<'world> {
             "trait_item" => Some(*res).and_then(|item| return self.owner_trait(&item)),
             _ => None,
         };
-        if let Some(trait_res) = trait_res {
-            found.extend(self.trait_impl_items(&trait_res, name));
+        match trait_res {
+            None => {}
+            Some(trait_res) => {
+                found.extend(self.trait_impl_items(&trait_res, name));
+            }
         }
         return Some(found);
     }
@@ -1277,8 +1304,9 @@ impl<'world> Resolver<'world> {
             None => return None,
             Some(parent) => parent,
         };
-        if let Some(found) = self.declared_at(ctx, node, parent) {
-            return Some(found);
+        match self.declared_at(ctx, node, parent) {
+            None => {}
+            Some(found) => return Some(found),
         }
         let is_name = parent.child_by_field_name("name") == Some(node);
         let found = match parent.kind() {
@@ -1553,17 +1581,21 @@ impl<'world> Resolver<'world> {
             None => return None,
             Some(node) => node,
         };
-        if let Some(body) = node.child_by_field_name("body") {
-            let found: Vec<Res> = parse::children(body)
-                .into_iter()
-                .filter(|child| {
-                    return ITEMS.contains(&child.kind()) && item_name(&ctx, *child) == Some(name);
-                })
-                .filter_map(|child| return child.child_by_field_name("name"))
-                .map(|name_node| return self.decl_res(&ctx, name_node))
-                .collect();
-            if !found.is_empty() {
-                return Some(found);
+        match node.child_by_field_name("body") {
+            None => {}
+            Some(body) => {
+                let found: Vec<Res> = parse::children(body)
+                    .into_iter()
+                    .filter(|child| {
+                        return ITEMS.contains(&child.kind())
+                            && item_name(&ctx, *child) == Some(name);
+                    })
+                    .filter_map(|child| return child.child_by_field_name("name"))
+                    .map(|name_node| return self.decl_res(&ctx, name_node))
+                    .collect();
+                if !found.is_empty() {
+                    return Some(found);
+                }
             }
         }
         let mut found = Vec::new();
@@ -1655,8 +1687,9 @@ impl<'world> Resolver<'world> {
             }
             "identifier" | "type_identifier" => {
                 let text = ctx.parsed.text_of(node);
-                if let Some((_, ty)) = subst.params.iter().find(|(name, _)| return name == text) {
-                    return Some(ty.clone());
+                match subst.params.iter().find(|(name, _)| return name == text) {
+                    None => {}
+                    Some((_, ty)) => return Some(ty.clone()),
                 }
                 if text == "Self" {
                     return Some(
@@ -1776,8 +1809,11 @@ impl<'world> Resolver<'world> {
                 "for_expression" => return self.value_type(&ctx, scope).and_then(element_of),
                 "let_condition" => return self.value_type(&ctx, scope),
                 "let_declaration" => {
-                    if let Some(type_node) = scope.child_by_field_name("type") {
-                        return self.ty_from_type(&ctx, type_node, &Subst::default());
+                    match scope.child_by_field_name("type") {
+                        None => {}
+                        Some(type_node) => {
+                            return self.ty_from_type(&ctx, type_node, &Subst::default());
+                        }
                     }
                     return self.value_type(&ctx, scope);
                 }

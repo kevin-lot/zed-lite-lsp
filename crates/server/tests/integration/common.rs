@@ -168,10 +168,13 @@ pub(crate) fn parse_case(source: &str) -> Case {
     };
     let mut current: Option<(PathBuf, String)> = None;
     for line in source.lines() {
-        if let Some(path) = line.strip_prefix("//- ") {
-            case.files.extend(current.take());
-            current = Some((PathBuf::from(path.trim()), String::new()));
-            continue;
+        match line.strip_prefix("//- ") {
+            None => {}
+            Some(path) => {
+                case.files.extend(current.take());
+                current = Some((PathBuf::from(path.trim()), String::new()));
+                continue;
+            }
         }
         let (path, text) =
             current.get_or_insert_with(|| return (PathBuf::from("src/lib.rs"), String::new()));

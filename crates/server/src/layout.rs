@@ -159,8 +159,11 @@ pub fn dependencies(root: &Path, registries: &[PathBuf]) -> BTreeMap<String, Dep
         result.insert(dep.lib.clone(), dep);
     }
     for (alias, package) in renames {
-        if let Some(dep) = by_package.get(&package.replace('-', "_")) {
-            result.entry(alias).or_insert_with(|| return dep.clone());
+        match by_package.get(&package.replace('-', "_")) {
+            None => {}
+            Some(dep) => {
+                result.entry(alias).or_insert_with(|| return dep.clone());
+            }
         }
     }
     return result;
@@ -192,19 +195,27 @@ pub fn layout(file: &Path) -> Layout {
     let name = manifest.crate_name().unwrap_or_else(|| return stem(&dir));
     let default_lib = dir.join("src").join("lib.rs");
     let lib_path = manifest.lib_path.map(|path| return dir.join(path));
-    if let Some(lib) = lib_path.filter(|lib| return *lib != default_lib)
-        && let Some(rest) = lib
-            .parent()
-            .and_then(|base| return file.strip_prefix(base).ok())
-        && !is_target_folder(&parts)
-        && !parts.starts_with(&["src".to_owned(), "bin".to_owned()])
-        && parts != ["src", "main.rs"]
-    {
-        let rest: Vec<String> = rest
-            .iter()
-            .map(|part| return part.to_string_lossy().into_owned())
-            .collect();
-        return modules(name, lib, true, &rest);
+    match lib_path.filter(|lib| return *lib != default_lib) {
+        None => {}
+        Some(lib) => {
+            match lib
+                .parent()
+                .and_then(|base| return file.strip_prefix(base).ok())
+            {
+                Some(rest)
+                    if !is_target_folder(&parts)
+                        && !parts.starts_with(&["src".to_owned(), "bin".to_owned()])
+                        && parts != ["src", "main.rs"] =>
+                {
+                    let rest: Vec<String> = rest
+                        .iter()
+                        .map(|part| return part.to_string_lossy().into_owned())
+                        .collect();
+                    return modules(name, lib, true, &rest);
+                }
+                None | Some(_) => {}
+            }
+        }
     }
     let (folder, rest) = match parts.split_first() {
         None => return alone,
@@ -353,14 +364,23 @@ fn read_lock(lock: &str) -> Vec<LockPackage> {
             );
             continue;
         }
-        if let Some(value) = toml_string(line, "name") {
-            package.name = value;
+        match toml_string(line, "name") {
+            None => {}
+            Some(value) => {
+                package.name = value;
+            }
         }
-        if let Some(value) = toml_string(line, "version") {
-            package.version = value;
+        match toml_string(line, "version") {
+            None => {}
+            Some(value) => {
+                package.version = value;
+            }
         }
-        if let Some(value) = toml_string(line, "source") {
-            package.registry = value.starts_with("registry+") || value.starts_with("sparse+");
+        match toml_string(line, "source") {
+            None => {}
+            Some(value) => {
+                package.registry = value.starts_with("registry+") || value.starts_with("sparse+");
+            }
         }
     }
     return found;
@@ -380,9 +400,12 @@ fn read_renames(manifest: &str) -> Vec<(String, String)> {
                 .map(|(_, alias)| return alias.to_owned());
             continue;
         }
-        if let (Some(alias), Some(package)) = (&section_alias, toml_string(line, "package")) {
-            found.push((alias.replace('-', "_"), package));
-            continue;
+        match (&section_alias, toml_string(line, "package")) {
+            (None, _) | (_, None) => {}
+            (Some(alias), Some(package)) => {
+                found.push((alias.replace('-', "_"), package));
+                continue;
+            }
         }
         let (alias, rest) = match line.split_once('=') {
             None => continue,
@@ -392,8 +415,11 @@ fn read_renames(manifest: &str) -> Vec<(String, String)> {
             .find("package")
             .and_then(|at| return rest.get(at..))
             .and_then(|entry| return toml_string(entry, "package"));
-        if let Some(package) = package {
-            found.push((alias.trim().replace('-', "_"), package));
+        match package {
+            None => {}
+            Some(package) => {
+                found.push((alias.trim().replace('-', "_"), package));
+            }
         }
     }
     return found;

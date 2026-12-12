@@ -43,8 +43,11 @@ fn resolve_cases() {
     let mut failures = String::new();
     for path in &paths {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        if let Err(message) = run_case(&fs::read_to_string(path).unwrap()) {
-            writeln!(failures, "{name}: {message}").unwrap();
+        match run_case(&fs::read_to_string(path).unwrap()) {
+            Err(message) => {
+                writeln!(failures, "{name}: {message}").unwrap();
+            }
+            Ok(()) => {}
         }
     }
     assert!(

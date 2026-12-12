@@ -80,8 +80,9 @@ fn at_place(command: &str, args: &[String]) -> io::Result<ExitCode> {
         let target = world.text(&loc.path).unwrap_or_default();
         let target_line = line_at(&target, to_usize(loc.start));
         let usage = format!("{}:{target_line}", loc.path.display());
-        if let Err(error) = console::print(&usage) {
-            return Err(error);
+        match console::print(&usage) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
     }
     return Ok(ExitCode::SUCCESS);
@@ -107,33 +108,45 @@ fn index(args: &[String]) -> io::Result<ExitCode> {
         let stats = world
             .index(Src::Root(root))
             .map(|index| return index.stats());
-        if let Some(stats) = stats {
-            let line = format!(
-                "{}: {} files, {} declarations, {} occurrences, {} names",
-                folder.display(),
-                stats.files,
-                stats.declarations,
-                stats.occurrences,
-                stats.names
-            );
-            if let Err(error) = console::print(&line) {
-                return Err(error);
+        match stats {
+            None => {}
+            Some(stats) => {
+                let line = format!(
+                    "{}: {} files, {} declarations, {} occurrences, {} names",
+                    folder.display(),
+                    stats.files,
+                    stats.declarations,
+                    stats.occurrences,
+                    stats.names
+                );
+                match console::print(&line) {
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                }
             }
         }
     }
     let roots_time = Elapsed(roots_start.elapsed());
-    if let Err(error) = console::print(&format!("roots indexed in {roots_time}")) {
-        return Err(error);
+    match console::print(&format!("roots indexed in {roots_time}")) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
-    if deps && let Err(error) = index_dependencies(&world) {
-        return Err(error);
+    if deps {
+        match index_dependencies(&world) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
-    if walk && let Err(error) = measure_walk(&world) {
-        return Err(error);
+    if walk {
+        match measure_walk(&world) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     for line in memory_lines() {
-        if let Err(error) = console::print(&line) {
-            return Err(error);
+        match console::print(&line) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
     }
     return Ok(ExitCode::SUCCESS);
@@ -184,8 +197,9 @@ fn measure_walk(world: &World) -> io::Result<()> {
         world.indexed_dependencies(),
         Elapsed(start.elapsed())
     );
-    if let Err(error) = console::print(&names) {
-        return Err(error);
+    match console::print(&names) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     return console::print(&format!(
         "slowest definition: {} at {}",

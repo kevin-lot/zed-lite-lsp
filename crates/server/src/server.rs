@@ -122,20 +122,22 @@ impl State {
 
     fn notify(&mut self, notification: Notification) {
         match notification.method.as_str() {
-            DidChangeTextDocument::METHOD => {
-                if let Some(changed) = read::<DidChangeTextDocument>(notification) {
+            DidChangeTextDocument::METHOD => match read::<DidChangeTextDocument>(notification) {
+                None => {}
+                Some(changed) => {
                     let text = changed
                         .content_changes
                         .into_iter()
                         .last()
                         .map(|change| return change.text);
-                    if let (Some(path), Some(text)) =
-                        (uri_to_path(&changed.text_document.uri), text)
-                    {
-                        self.world.open(&path, text);
+                    match (uri_to_path(&changed.text_document.uri), text) {
+                        (None, _) | (_, None) => {}
+                        (Some(path), Some(text)) => {
+                            self.world.open(&path, text);
+                        }
                     }
                 }
-            }
+            },
             DidChangeWatchedFiles::METHOD => {
                 for change in read::<DidChangeWatchedFiles>(notification)
                     .map_or_default(|changed| return changed.changes)
@@ -152,20 +154,24 @@ impl State {
                     }
                 }
             }
-            DidCloseTextDocument::METHOD => {
-                if let Some(document) = read::<DidCloseTextDocument>(notification)
-                    && let Some(path) = uri_to_path(&document.text_document.uri)
-                {
-                    self.world.close(&path);
-                }
-            }
-            DidOpenTextDocument::METHOD => {
-                if let Some(document) = read::<DidOpenTextDocument>(notification)
-                    && let Some(path) = uri_to_path(&document.text_document.uri)
-                {
-                    self.world.open(&path, document.text_document.text);
-                }
-            }
+            DidCloseTextDocument::METHOD => match read::<DidCloseTextDocument>(notification) {
+                None => {}
+                Some(document) => match uri_to_path(&document.text_document.uri) {
+                    None => {}
+                    Some(path) => {
+                        self.world.close(&path);
+                    }
+                },
+            },
+            DidOpenTextDocument::METHOD => match read::<DidOpenTextDocument>(notification) {
+                None => {}
+                Some(document) => match uri_to_path(&document.text_document.uri) {
+                    None => {}
+                    Some(path) => {
+                        self.world.open(&path, document.text_document.text);
+                    }
+                },
+            },
             _ => {}
         }
     }
@@ -264,12 +270,14 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
 /// When the connection with the client fails, or when its first message is not valid.
 pub fn run() -> ServerResult {
     let (connection, io_threads) = Connection::stdio();
-    if let Err(error) = serve(&connection) {
-        return Err(error);
+    match serve(&connection) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
     }
     drop(connection);
-    if let Err(error) = io_threads.join() {
-        return Err(error.into());
+    match io_threads.join() {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     return Ok(());
 }
@@ -305,26 +313,33 @@ pub fn serve(connection: &Connection) -> ServerResult {
         .and_then(|workspace| return workspace.did_change_watched_files.as_ref())
         .and_then(|watched| return watched.dynamic_registration)
         .unwrap_or(false);
-    if let Err(error) = connection.initialize_finish(id, result) {
-        return Err(error.into());
+    match connection.initialize_finish(id, result) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     let mut state = State {
         utf8,
         world: World::default(),
     };
     for folder in params.workspace_folders.unwrap_or_default() {
-        if let Some(path) = uri_to_path(&folder.uri) {
-            let start = Instant::now();
-            state.world.add_root(&path);
-            console::error(&format!(
-                "zed-lite-lsp: indexed {} in {}",
-                path.display(),
-                Elapsed(start.elapsed())
-            ));
+        match uri_to_path(&folder.uri) {
+            None => {}
+            Some(path) => {
+                let start = Instant::now();
+                state.world.add_root(&path);
+                console::error(&format!(
+                    "zed-lite-lsp: indexed {} in {}",
+                    path.display(),
+                    Elapsed(start.elapsed())
+                ));
+            }
         }
     }
-    if watch && let Err(error) = register_watcher(connection) {
-        return Err(error);
+    if watch {
+        match register_watcher(connection) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     for message in &connection.receiver {
         match message {
@@ -337,11 +352,12 @@ pub fn serve(connection: &Connection) -> ServerResult {
                 if ended {
                     return Ok(());
                 }
-                if let Err(error) = connection
+                match connection
                     .sender
                     .send(Message::Response(state.answer(request)))
                 {
-                    return Err(error.into());
+                    Err(error) => return Err(error.into()),
+                    Ok(()) => {}
                 }
             }
             Message::Response(_) => {}
@@ -457,8 +473,9 @@ fn register_watcher(connection: &Connection) -> ServerResult {
         RegisterCapability::METHOD.to_owned(),
         params,
     );
-    if let Err(error) = connection.sender.send(Message::Request(request)) {
-        return Err(error.into());
+    match connection.sender.send(Message::Request(request)) {
+        Err(error) => return Err(error.into()),
+        Ok(()) => {}
     }
     return Ok(());
 }

@@ -223,8 +223,11 @@ impl Index {
         let macros = self.macros_of(file);
         self.forget(file);
         self.drop_calls(file);
-        if let Some(info) = self.files.get_mut(to_usize(file.0)) {
-            info.removed = true;
+        match self.files.get_mut(to_usize(file.0)) {
+            None => {}
+            Some(info) => {
+                info.removed = true;
+            }
         }
         self.expand_calls(
             |_, call| return call.source == Some(file) || macros.contains(&call.name),
@@ -254,14 +257,20 @@ impl Index {
     /// open documents first.
     pub fn update_file(&mut self, path: &Path, text: String, texts: &Texts<'_>) {
         let mut macros = Vec::new();
-        if let Some(file) = self.file(path) {
-            macros = self.macros_of(file);
-            self.forget(file);
-            self.drop_calls(file);
+        match self.file(path) {
+            None => {}
+            Some(file) => {
+                macros = self.macros_of(file);
+                self.forget(file);
+                self.drop_calls(file);
+            }
         }
         let first_new = self.calls.len();
-        if let Some(summary) = summarize(path.to_path_buf(), text, self.declarations_only) {
-            self.add(summary);
+        match summarize(path.to_path_buf(), text, self.declarations_only) {
+            None => {}
+            Some(summary) => {
+                self.add(summary);
+            }
         }
         let file = match self.file(path) {
             None => return,
@@ -355,11 +364,17 @@ impl Index {
                     .map(|segment| return self.interner.intern(segment))
                     .collect(),
             };
-            if let Some(target) = self.modules.get_mut(to_usize(use_module.0)) {
-                target.uses.push(entry);
+            match self.modules.get_mut(to_usize(use_module.0)) {
+                None => {}
+                Some(target) => {
+                    target.uses.push(entry);
+                }
             }
-            if let Some(info) = self.files.get_mut(to_usize(file.0)) {
-                info.use_modules.push(use_module);
+            match self.files.get_mut(to_usize(file.0)) {
+                None => {}
+                Some(info) => {
+                    info.use_modules.push(use_module);
+                }
             }
         }
     }
@@ -373,15 +388,19 @@ impl Index {
                     .is_some_and(|info| return info.name == name);
             });
         });
-        if let Some(found) = found {
-            return found;
+        match found {
+            None => {}
+            Some(found) => return found,
         }
         let crate_id = self
             .module(parent)
             .map_or(0, |module| return module.crate_id);
         let id = self.push_module(name, Some(parent), crate_id);
-        if let Some(module) = self.modules.get_mut(to_usize(parent.0)) {
-            module.children.push(id);
+        match self.modules.get_mut(to_usize(parent.0)) {
+            None => {}
+            Some(module) => {
+                module.children.push(id);
+            }
         }
         return id;
     }
@@ -396,12 +415,13 @@ impl Index {
 
     /// The root module of the crate of a file. It creates the crate on first use.
     fn crate_root(&mut self, layout: &Layout) -> ModId {
-        if let Some(info) = self
+        match self
             .crate_by_root
             .get(&layout.crate_root)
             .and_then(|id| return self.crates.get(to_usize(*id)))
         {
-            return info.root;
+            None => {}
+            Some(info) => return info.root,
         }
         let crate_id = to_u32(self.crates.len());
         let name = self.interner.intern(&layout.crate_name);
@@ -474,8 +494,11 @@ impl Index {
                 None => continue,
                 Some(items) => items,
             };
-            if let Some(info) = self.files.get_mut(to_usize(call.expansion.0)) {
-                info.path = path;
+            match self.files.get_mut(to_usize(call.expansion.0)) {
+                None => {}
+                Some(info) => {
+                    info.path = path;
+                }
             }
             self.set_source(at, Some(decl.file));
             let mut names = Vec::new();
@@ -486,11 +509,17 @@ impl Index {
 
     /// A file for the items of one expansion. A free one is used again.
     fn expansion_file(&mut self, module: ModId) -> FileId {
-        if let Some(file) = self.free_files.pop() {
-            if let Some(info) = self.files.get_mut(to_usize(file.0)) {
-                info.module = module;
+        match self.free_files.pop() {
+            None => {}
+            Some(file) => {
+                match self.files.get_mut(to_usize(file.0)) {
+                    None => {}
+                    Some(info) => {
+                        info.module = module;
+                    }
+                }
+                return file;
             }
-            return file;
         }
         let file = FileId(to_u32(self.files.len()));
         self.files.push(FileInfo {
@@ -505,12 +534,18 @@ impl Index {
     }
 
     fn file_id(&mut self, path: &Path, module: ModId) -> FileId {
-        if let Some(file) = self.file(path) {
-            if let Some(info) = self.files.get_mut(to_usize(file.0)) {
-                info.module = module;
-                info.removed = false;
+        match self.file(path) {
+            None => {}
+            Some(file) => {
+                match self.files.get_mut(to_usize(file.0)) {
+                    None => {}
+                    Some(info) => {
+                        info.module = module;
+                        info.removed = false;
+                    }
+                }
+                return file;
             }
-            return file;
         }
         let file = FileId(to_u32(self.files.len()));
         self.files.push(FileInfo {
@@ -538,14 +573,23 @@ impl Index {
             Some(info) => mem::take(&mut info.names),
         };
         for name in names {
-            if let Some(decls) = self.decls.get_mut(&name) {
-                decls.retain(|decl| return decl.file != file);
+            match self.decls.get_mut(&name) {
+                None => {}
+                Some(decls) => {
+                    decls.retain(|decl| return decl.file != file);
+                }
             }
-            if let Some(impls) = self.impls.get_mut(&name) {
-                impls.retain(|item| return item.file != file);
+            match self.impls.get_mut(&name) {
+                None => {}
+                Some(impls) => {
+                    impls.retain(|item| return item.file != file);
+                }
             }
-            if let Some(occurrences) = self.occurrences.get_mut(&name) {
-                occurrences.retain(|(other, _)| return *other != file);
+            match self.occurrences.get_mut(&name) {
+                None => {}
+                Some(occurrences) => {
+                    occurrences.retain(|(other, _)| return *other != file);
+                }
             }
         }
         let modules = self
@@ -553,8 +597,11 @@ impl Index {
             .get_mut(to_usize(file.0))
             .map_or_default(|info| return mem::take(&mut info.use_modules));
         for module in modules {
-            if let Some(module) = self.modules.get_mut(to_usize(module.0)) {
-                module.uses.retain(|entry| return entry.file != file);
+            match self.modules.get_mut(to_usize(module.0)) {
+                None => {}
+                Some(module) => {
+                    module.uses.retain(|entry| return entry.file != file);
+                }
             }
         }
     }
@@ -610,15 +657,21 @@ impl Index {
     fn set_names(&mut self, file: FileId, mut names: Vec<Name>) {
         names.sort_unstable_by_key(|name| return name.0);
         names.dedup();
-        if let Some(info) = self.files.get_mut(to_usize(file.0)) {
-            info.names = names;
+        match self.files.get_mut(to_usize(file.0)) {
+            None => {}
+            Some(info) => {
+                info.names = names;
+            }
         }
     }
 
     /// Keeps the file of the macro that a call expanded.
     fn set_source(&mut self, at: usize, source: Option<FileId>) {
-        if let Some(call) = self.calls.get_mut(at) {
-            call.source = source;
+        match self.calls.get_mut(at) {
+            None => {}
+            Some(call) => {
+                call.source = source;
+            }
         }
     }
 }
@@ -753,8 +806,9 @@ struct Interner {
 
 impl Interner {
     fn intern(&mut self, text: &str) -> Name {
-        if let Some(name) = self.ids.get(text) {
-            return *name;
+        match self.ids.get(text) {
+            None => {}
+            Some(name) => return *name,
         }
         let name = Name(to_u32(self.names.len()));
         self.names.push(text.into());
@@ -826,17 +880,26 @@ pub fn flatten_use(
         }
         "scoped_use_list" => {
             let mut inner = prefix.to_vec();
-            if let Some(path) = node.child_by_field_name("path") {
-                inner.extend(segments(path, text));
+            match node.child_by_field_name("path") {
+                None => {}
+                Some(path) => {
+                    inner.extend(segments(path, text));
+                }
             }
-            if let Some(list) = node.child_by_field_name("list") {
-                flatten_use(list, text, &inner, out);
+            match node.child_by_field_name("list") {
+                None => {}
+                Some(list) => {
+                    flatten_use(list, text, &inner, out);
+                }
             }
         }
         "use_as_clause" => {
             let mut path = prefix.to_vec();
-            if let Some(inner) = node.child_by_field_name("path") {
-                path.extend(segments(inner, text));
+            match node.child_by_field_name("path") {
+                None => {}
+                Some(inner) => {
+                    path.extend(segments(inner, text));
+                }
             }
             strip_self(&mut path);
             let alias = node
@@ -851,8 +914,11 @@ pub fn flatten_use(
         }
         "use_wildcard" => {
             let mut path = prefix.to_vec();
-            if let Some(inner) = parse::children(node).first() {
-                path.extend(segments(*inner, text));
+            match parse::children(node).first() {
+                None => {}
+                Some(inner) => {
+                    path.extend(segments(*inner, text));
+                }
             }
             out.push((None, path));
         }
@@ -894,8 +960,11 @@ pub fn segments(node: Node<'_>, text: &str) -> Vec<String> {
             let mut result = node
                 .child_by_field_name("path")
                 .map_or_default(|path| return segments(path, text));
-            if let Some(name) = node.child_by_field_name("name") {
-                result.push(text.get(name.byte_range()).unwrap_or("").to_owned());
+            match node.child_by_field_name("name") {
+                None => {}
+                Some(name) => {
+                    result.push(text.get(name.byte_range()).unwrap_or("").to_owned());
+                }
             }
             return result;
         }
@@ -919,8 +988,11 @@ fn collect_fields(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
         if field.kind() != "field_declaration" {
             continue;
         }
-        if let Some(name) = field.child_by_field_name("name") {
-            ctx.push(name, Kind::Field, Some(owner.to_owned()), None);
+        match field.child_by_field_name("name") {
+            None => {}
+            Some(name) => {
+                ctx.push(name, Kind::Field, Some(owner.to_owned()), None);
+            }
         }
     }
 }
@@ -934,20 +1006,26 @@ fn collect_impl(node: Node<'_>, ctx: &mut Collect<'_>) {
         .child_by_field_name("trait")
         .and_then(|item| return parse::type_name(item, ctx.text))
         .map(str::to_owned);
-    if let Some(type_name) = &type_name {
-        ctx.impls.push(RawImpl {
-            start: to_u32(node.start_byte()).saturating_add(ctx.shift),
-            trait_name: trait_name.clone(),
-            type_name: type_name.clone(),
-        });
+    match &type_name {
+        None => {}
+        Some(type_name) => {
+            ctx.impls.push(RawImpl {
+                start: to_u32(node.start_byte()).saturating_add(ctx.shift),
+                trait_name: trait_name.clone(),
+                type_name: type_name.clone(),
+            });
+        }
     }
-    if let Some(body) = node.child_by_field_name("body") {
-        let saved = (
-            mem::replace(&mut ctx.owner, type_name),
-            mem::replace(&mut ctx.trait_name, trait_name),
-        );
-        collect(body, ctx);
-        (ctx.owner, ctx.trait_name) = saved;
+    match node.child_by_field_name("body") {
+        None => {}
+        Some(body) => {
+            let saved = (
+                mem::replace(&mut ctx.owner, type_name),
+                mem::replace(&mut ctx.trait_name, trait_name),
+            );
+            collect(body, ctx);
+            (ctx.owner, ctx.trait_name) = saved;
+        }
     }
 }
 
@@ -961,14 +1039,20 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
             let call = parse::children(node)
                 .into_iter()
                 .find(|child| return child.kind() == "macro_invocation");
-            if let Some(call) = call {
-                collect_macro_body(call, ctx);
+            match call {
+                None => {}
+                Some(call) => {
+                    collect_macro_body(call, ctx);
+                }
             }
             return;
         }
         "foreign_mod_item" => {
-            if let Some(body) = node.child_by_field_name("body") {
-                collect(body, ctx);
+            match node.child_by_field_name("body") {
+                None => {}
+                Some(body) => {
+                    collect(body, ctx);
+                }
             }
             return;
         }
@@ -989,15 +1073,18 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
         "trait_item" => Kind::Trait,
         "union_item" => Kind::Union,
         "use_declaration" => {
-            if let Some(argument) = node.child_by_field_name("argument") {
-                let mut parts = Vec::new();
-                flatten_use(argument, ctx.text, &[], &mut parts);
-                for (alias, path) in parts {
-                    ctx.uses.push(RawUse {
-                        alias,
-                        modules: ctx.modules.clone(),
-                        path,
-                    });
+            match node.child_by_field_name("argument") {
+                None => {}
+                Some(argument) => {
+                    let mut parts = Vec::new();
+                    flatten_use(argument, ctx.text, &[], &mut parts);
+                    for (alias, path) in parts {
+                        ctx.uses.push(RawUse {
+                            alias,
+                            modules: ctx.modules.clone(),
+                            path,
+                        });
+                    }
                 }
             }
             return;
@@ -1020,21 +1107,23 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
         | Kind::TypeAlias
         | Kind::Variant => {}
         Kind::Enum => collect_variants(node, &name_text, ctx),
-        Kind::Mod => {
-            if let Some(body) = node.child_by_field_name("body") {
+        Kind::Mod => match node.child_by_field_name("body") {
+            None => {}
+            Some(body) => {
                 ctx.modules.push(name_text);
                 collect(body, ctx);
                 ctx.modules.pop();
             }
-        }
+        },
         Kind::Struct | Kind::Union => collect_fields(node, &name_text, ctx),
-        Kind::Trait => {
-            if let Some(body) = node.child_by_field_name("body") {
+        Kind::Trait => match node.child_by_field_name("body") {
+            None => {}
+            Some(body) => {
                 let saved = (ctx.owner.replace(name_text), ctx.trait_name.take());
                 collect(body, ctx);
                 (ctx.owner, ctx.trait_name) = saved;
             }
-        }
+        },
     }
 }
 
@@ -1058,11 +1147,14 @@ fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
         let name = node
             .child_by_field_name("macro")
             .filter(|name| return name.kind() == "identifier");
-        if let Some(name) = name.and_then(|name| return ctx.text.get(name.byte_range())) {
-            ctx.calls.push(RawCall {
-                modules: ctx.modules.clone(),
-                name: name.to_owned(),
-            });
+        match name.and_then(|name| return ctx.text.get(name.byte_range())) {
+            None => {}
+            Some(name) => {
+                ctx.calls.push(RawCall {
+                    modules: ctx.modules.clone(),
+                    name: name.to_owned(),
+                });
+            }
         }
         return;
     }

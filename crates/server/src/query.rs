@@ -60,8 +60,9 @@ pub fn definition(world: &World, path: &Path, offset: usize) -> Vec<Loc> {
                     });
                 }
             });
-        if let Some(def) = start_of_file {
-            return location(world, def).into_iter().collect();
+        match start_of_file {
+            None => {}
+            Some(def) => return location(world, def).into_iter().collect(),
         }
     }
     let mut seen = HashSet::new();

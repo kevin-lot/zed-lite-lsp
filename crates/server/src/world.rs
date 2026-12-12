@@ -40,8 +40,9 @@ pub struct World {
 impl World {
     /// Indexes a folder as a root.
     pub fn add_root(&mut self, dir: &Path) -> u32 {
-        if let Some(found) = self.roots.iter().position(|root| return root.dir == dir) {
-            return u32::try_from(found).unwrap_or(0);
+        match self.roots.iter().position(|root| return root.dir == dir) {
+            None => {}
+            Some(found) => return u32::try_from(found).unwrap_or(0),
         }
         let mut index = Index::build(&index::rust_files(dir), false);
         let texts = |path: &Path| return text_of(&self.overlays, path);
@@ -94,8 +95,9 @@ impl World {
     /// The root of a file. It indexes the root on first use. A file of a dependency gets no
     /// root: its requests go to the root that uses the dependency.
     pub fn ensure_root(&mut self, file: &Path) -> Option<u32> {
-        if let Some(root) = self.root_of(file) {
-            return Some(root);
+        match self.root_of(file) {
+            None => {}
+            Some(root) => return Some(root),
         }
         if self.dep_root(file).is_some() {
             return None;
@@ -132,8 +134,9 @@ impl World {
 
     /// The root and the index of a file: a file of a root, or of a dependency of a root.
     pub fn locate(&self, file: &Path) -> Option<(u32, Src)> {
-        if let Some(root) = self.root_of(file) {
-            return Some((root, Src::Root(root)));
+        match self.root_of(file) {
+            None => {}
+            Some(root) => return Some((root, Src::Root(root))),
         }
         if self.dirty_deps.contains(file) {
             return None;
@@ -191,8 +194,11 @@ impl World {
             None => return,
             Some(info) => layout::dependencies(&info.dir, &self.registries),
         };
-        if let Some(info) = self.roots.get_mut(to_usize(root)) {
-            info.deps = deps;
+        match self.roots.get_mut(to_usize(root)) {
+            None => {}
+            Some(info) => {
+                info.deps = deps;
+            }
         }
     }
 
@@ -285,8 +291,9 @@ struct DepStore {
 impl DepStore {
     /// The id of the index of a dependency folder. It indexes the folder on first use.
     fn id(&mut self, dir: &Path) -> Option<u32> {
-        if let Some(id) = self.by_dir.get(dir) {
-            return Some(*id);
+        match self.by_dir.get(dir) {
+            None => {}
+            Some(id) => return Some(*id),
         }
         // The library only: not the tests, the examples or the build script of the package.
         let skipped =
@@ -312,8 +319,9 @@ fn normalized(text: &str) -> String {
 
 /// The text of a file: the open document, or the file on disk.
 fn text_of(overlays: &BTreeMap<PathBuf, String>, path: &Path) -> Option<String> {
-    if let Some(text) = overlays.get(path) {
-        return Some(text.clone());
+    match overlays.get(path) {
+        None => {}
+        Some(text) => return Some(text.clone()),
     }
     return fs::read_to_string(path).ok();
 }
