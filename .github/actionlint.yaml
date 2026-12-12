@@ -1,0 +1,5 @@
+# gh aw uses GitHub keys that actionlint does not know. Its source is the .md file.
+paths:
+  .github/workflows/*.lock.yml:
+    ignore:
+      - ".*"

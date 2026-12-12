@@ -1,20 +1,9 @@
-[package]
-name = "zed-lite-lsp-extension"
-version = "0.1.0"
-edition = "2024"
-license = "GPL-3.0-or-later"
-publish = false
-rust-version = "1.100"
-
-# Zed builds this crate alone, to WebAssembly: it is not a member of the server workspace.
-[workspace]
+[dependencies]
+zed_extension_api = "0.7.0"
 
 [lib]
 crate-type = ["cdylib"]
 path = "src/lib.rs"
-
-[dependencies]
-zed_extension_api = "0.7.0"
 
 [lints.clippy]
 expect_used = "deny"
@@ -23,3 +12,14 @@ unwrap_used = "deny"
 
 [lints.rust]
 unsafe_code = "deny"
+
+[package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+name = "zed-lite-lsp-extension"
+publish = false
+rust-version = "1.100"
+version = "0.1.0"
+
+# Zed builds this crate alone, to WebAssembly: it is not a member of the server workspace.
+[workspace]

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Look for the known advisories of the crates in the Cargo.lock files"
+set -o errexit -o nounset -o pipefail
+
+osv-scanner scan source --lockfile=Cargo.lock --lockfile=extension/Cargo.lock

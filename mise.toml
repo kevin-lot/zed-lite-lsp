@@ -1,12 +1,23 @@
 # Tool versions for this project. Tasks: `mise tasks` (scripts in mise-tasks/).
+[settings]
+# The git:: includes of [task_config] are experimental in mise.
+experimental = true
+
+[task_config]
+includes = [
+  "mise-tasks",
+  "git::https://github.com/kevin-lot/hardening.git//tasks",
+  "git::https://github.com/kevin-lot/hardening.git//tasks-rust",
+]
+
 [tools]
-rust = { version = "1.100.1", components = "clippy,rustfmt", profile = "minimal", targets = "wasm32-wasip2" }
+# Lint of the GitHub workflows (mise run check).
+actionlint = "1.7.12"
+# The known advisories of the crates in the Cargo.lock files (mise run audit).
+osv-scanner = "2.7.1"
+rust = { components = "clippy,rustfmt", profile = "minimal", targets = "wasm32-wasip2", version = "1.100.1" }
 shellcheck = "0.11.0"
 # Format of the shell scripts, with the options of .editorconfig (mise run check).
 shfmt = "3.15.0"
-
-# The tasks of Hardening, from the submodule tools/hardening. Keep mise-tasks: includes replaces
-# the default folders. tasks-rust gives the Rust checks of Hardening. The project has only Rust,
-# thus it does not include the folders of the other languages.
-[task_config]
-includes = ["mise-tasks", "tools/hardening/tasks", "tools/hardening/tasks-rust"]
+# The security of the GitHub workflows (mise run check).
+zizmor = "1.33.1"

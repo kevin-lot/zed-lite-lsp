@@ -49,8 +49,8 @@ zed-lite-lsp index --walk ~/project-a ~/project-b
 mise run check
 ```
 
-It formats, checks the order of the code (Hardening), runs clippy and the tests, and lints the
-extension for `wasm32-wasip2`.
+It checks the format, the coding rules, clippy, the tests, the shell scripts and the workflows.
+It also lints the extension for `wasm32-wasip2`.
 
 ## License
 
