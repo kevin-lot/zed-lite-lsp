@@ -16,7 +16,7 @@ actionlint = "1.7.12"
 # The known advisories of the crates in the Cargo.lock files (mise run audit).
 osv-scanner = "2.7.1"
 rust = { components = "clippy,rustfmt", profile = "minimal", targets = "wasm32-wasip2", version = "1.100.1" }
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 # Format of the shell scripts, with the options of .editorconfig (mise run check).
 shfmt = "3.15.0"
 # The security of the GitHub workflows (mise run check).
