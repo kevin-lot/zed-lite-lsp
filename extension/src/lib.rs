@@ -3,6 +3,7 @@
 mod download;
 
 use zed_extension_api::{self as zed, LanguageServerId, Result, settings::LspSettings};
+use zed_lite_lsp_exit::OrError as _;
 
 /// The name of the server binary on the `PATH`, and the start of its name in a release.
 const BINARY: &str = "zed-lite-lsp";
@@ -27,10 +28,9 @@ impl zed::Extension for LiteLsp {
             .unwrap_or_default();
         // Then the `PATH`, for a server that a developer builds. Else the last release.
         let local = configured.or_else(|| return worktree.which(BINARY));
-        let command = match local.map_or_else(|| return download::server(id), Ok) {
-            Err(error) => return Err(error),
-            Ok(command) => command,
-        };
+        let command = local
+            .map_or_else(|| return download::server(id), Ok)
+            .or_error()?;
         return Ok(zed::Command {
             args,
             command,

@@ -6,6 +6,8 @@ use std::fs;
 use std::iter;
 use std::path::{Path, PathBuf};
 
+use zed_lite_lsp_exit::OrNone as _;
+
 /// A dependency of a root: the folder of its package and the name of its library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dep {
@@ -454,18 +456,9 @@ fn strip_rs(part: &str) -> String {
 
 /// The value of `key = "value"` on one line of TOML.
 fn toml_string(line: &str, key: &str) -> Option<String> {
-    let rest = match line.strip_prefix(key) {
-        None => return None,
-        Some(rest) => rest,
-    };
-    let value = match rest.trim_start().strip_prefix('=') {
-        None => return None,
-        Some(value) => value,
-    };
-    let quoted = match value.trim().strip_prefix('"') {
-        None => return None,
-        Some(quoted) => quoted,
-    };
+    let rest = line.strip_prefix(key).or_none()?;
+    let value = rest.trim_start().strip_prefix('=').or_none()?;
+    let quoted = value.trim().strip_prefix('"').or_none()?;
     return quoted.split('"').next().map(str::to_owned);
 }
 

@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use zed_lite_lsp_exit::{OrError as _, OrNone as _};
+
 use crate::offset::{to_u32, to_usize};
 use crate::resolve::{self, Def, Res, Resolver};
 use crate::world::{Src, World};
@@ -77,19 +79,10 @@ pub fn definition(world: &World, path: &Path, offset: usize) -> Vec<Loc> {
 
 /// The range of the name that a rename would change, when the name can be renamed.
 pub fn prepare_rename(world: &World, path: &Path, offset: usize) -> Option<Loc> {
-    let (root, src) = match world.locate(path) {
-        None => return None,
-        Some(value) => value,
-    };
+    let (root, src) = world.locate(path).or_none()?;
     let resolver = Resolver::new(world, root);
-    let ctx = match resolver.ctx_of_path(src, path) {
-        None => return None,
-        Some(ctx) => ctx,
-    };
-    let node = match resolve::ident_at(&ctx.parsed, offset) {
-        None => return None,
-        Some(node) => node,
-    };
+    let ctx = resolver.ctx_of_path(src, path).or_none()?;
+    let node = resolve::ident_at(&ctx.parsed, offset).or_none()?;
     let targets = resolver.resolve_node(&ctx, node);
     return renamable(&resolver, &targets).then(|| {
         return Loc {
@@ -139,22 +132,18 @@ pub fn rename(
     if !is_identifier(new_name) {
         return Err(format!("`{new_name}` is not a Rust identifier"));
     }
-    let (root, src) = match world.locate(path).ok_or("the file is not in a root") {
-        Err(error) => return Err(error.into()),
-        Ok(value) => value,
-    };
+    let (root, src) = world
+        .locate(path)
+        .ok_or("the file is not in a root")
+        .or_error()?;
     let resolver = Resolver::new(world, root);
-    let ctx = match resolver
+    let ctx = resolver
         .ctx_of_path(src, path)
         .ok_or("the file is not indexed")
-    {
-        Err(error) => return Err(error.into()),
-        Ok(ctx) => ctx,
-    };
-    let node = match resolve::ident_at(&ctx.parsed, offset).ok_or("no name at the cursor") {
-        Err(error) => return Err(error.into()),
-        Ok(node) => node,
-    };
+        .or_error()?;
+    let node = resolve::ident_at(&ctx.parsed, offset)
+        .ok_or("no name at the cursor")
+        .or_error()?;
     let targets = resolver.resolve_node(&ctx, node);
     if !renamable(&resolver, &targets) {
         return Err(
@@ -177,14 +166,12 @@ fn def_name(resolver: &Resolver<'_>, def: Def) -> Option<String> {
     if def.start == def.end {
         return None;
     }
-    let ctx = match resolver.ctx(def.src, def.file) {
-        None => return None,
-        Some(ctx) => ctx,
-    };
-    let text = match ctx.parsed.text.get(to_usize(def.start)..to_usize(def.end)) {
-        None => return None,
-        Some(text) => text,
-    };
+    let ctx = resolver.ctx(def.src, def.file).or_none()?;
+    let text = ctx
+        .parsed
+        .text
+        .get(to_usize(def.start)..to_usize(def.end))
+        .or_none()?;
     return Some(text.to_owned());
 }
 
@@ -201,10 +188,7 @@ fn is_identifier(name: &str) -> bool {
 }
 
 fn location(world: &World, def: Def) -> Option<Loc> {
-    let index = match world.index(def.src) {
-        None => return None,
-        Some(index) => index,
-    };
+    let index = world.index(def.src).or_none()?;
     return index.file_path(def.file).map(|path| {
         return Loc {
             end: def.end,

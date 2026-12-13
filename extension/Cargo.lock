@@ -847,10 +847,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zed-lite-lsp-exit"
+version = "0.0.0"
+
+[[package]]
 name = "zed-lite-lsp-extension"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "zed-lite-lsp-exit",
  "zed_extension_api",
 ]
 

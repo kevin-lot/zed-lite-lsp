@@ -493,7 +493,12 @@ dependencies = [
  "tempfile",
  "tree-sitter",
  "tree-sitter-rust",
+ "zed-lite-lsp-exit",
 ]
+
+[[package]]
+name = "zed-lite-lsp-exit"
+version = "0.0.0"
 
 [[package]]
 name = "zmij"

@@ -1,6 +1,7 @@
 //! The conversion between byte offsets and LSP positions, in UTF-8 or UTF-16.
 
 use lsp_types::Position;
+use zed_lite_lsp_exit::OrNone as _;
 
 use crate::offset::{to_u32, to_usize};
 
@@ -27,18 +28,12 @@ impl LineIndex {
     #[must_use]
     pub fn offset(&self, text: &str, position: Position) -> Option<usize> {
         let number = to_usize(position.line);
-        let start = match self.starts.get(number).copied() {
-            None => return None,
-            Some(start) => start,
-        };
+        let start = self.starts.get(number).copied().or_none()?;
         let end = self
             .starts
             .get(number.saturating_add(1))
             .map_or(text.len(), |next| return next.saturating_sub(1));
-        let line = match text.get(start..end) {
-            None => return None,
-            Some(line) => line,
-        };
+        let line = text.get(start..end).or_none()?;
         let column = to_usize(position.character);
         if self.utf8 {
             return Some(start.saturating_add(column.min(line.len())));

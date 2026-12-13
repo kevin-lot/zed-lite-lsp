@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use tree_sitter::Node;
+use zed_lite_lsp_exit::OrNone as _;
 
 use crate::console;
 use crate::layout::{self, Layout};
@@ -137,10 +138,7 @@ impl Index {
     /// The crate of a module.
     #[must_use]
     pub fn crate_info(&self, module: ModId) -> Option<&CrateInfo> {
-        let info = match self.module(module) {
-            None => return None,
-            Some(info) => info,
-        };
+        let info = self.module(module).or_none()?;
         return self.crates.get(to_usize(info.crate_id));
     }
 
@@ -199,14 +197,11 @@ impl Index {
     /// The file of a module that is a file, not an inline `mod m { … }`.
     #[must_use]
     pub fn module_file(&self, module: ModId) -> Option<FileId> {
-        let position = match self
+        let position = self
             .files
             .iter()
             .position(|info| return info.module == module && !info.expansion && !info.removed)
-        {
-            None => return None,
-            Some(position) => position,
-        };
+            .or_none()?;
         return u32::try_from(position).ok().map(FileId);
     }
 
@@ -1322,39 +1317,23 @@ fn keyword_names(token_tree: Node<'_>) -> Vec<(Kind, Node<'_>)> {
 
 /// The items of the first rule of the `macro_rules!` whose name starts at an offset.
 fn macro_items(text: &str, name_start: u32) -> Option<Items> {
-    let tree = match parse::parse(text) {
-        None => return None,
-        Some(tree) => tree,
-    };
+    let tree = parse::parse(text).or_none()?;
     let start = to_usize(name_start);
-    let definition = match tree
+    let definition = tree
         .root_node()
         .descendant_for_byte_range(start, start)
         .and_then(|name| return name.parent())
-    {
-        None => return None,
-        Some(definition) => definition,
-    };
-    let rule = match parse::children(definition)
+        .or_none()?;
+    let rule = parse::children(definition)
         .into_iter()
         .find(|child| return child.kind() == "macro_rule")
-    {
-        None => return None,
-        Some(rule) => rule,
-    };
-    let body = match rule.child_by_field_name("right") {
-        None => return None,
-        Some(body) => body,
-    };
+        .or_none()?;
+    let body = rule.child_by_field_name("right").or_none()?;
     let inner_start = body.start_byte().saturating_add(1);
-    let inner = match text.get(inner_start..body.end_byte().saturating_sub(1)) {
-        None => return None,
-        Some(inner) => inner,
-    };
-    let inner_tree = match parse::parse(inner) {
-        None => return None,
-        Some(inner_tree) => inner_tree,
-    };
+    let inner = text
+        .get(inner_start..body.end_byte().saturating_sub(1))
+        .or_none()?;
+    let inner_tree = parse::parse(inner).or_none()?;
     let mut ctx = Collect {
         blocks: false,
         calls: Vec::new(),
@@ -1384,10 +1363,7 @@ fn strip_self(path: &mut Vec<String>) {
 }
 
 fn summarize(path: PathBuf, text: String, declarations_only: bool) -> Option<Summary> {
-    let tree = match parse::parse(&text) {
-        None => return None,
-        Some(tree) => tree,
-    };
+    let tree = parse::parse(&text).or_none()?;
     let mut ctx = Collect {
         blocks: !declarations_only,
         calls: Vec::new(),
@@ -1424,9 +1400,6 @@ fn summarize(path: PathBuf, text: String, declarations_only: bool) -> Option<Sum
 }
 
 fn summarize_path(path: &Path, declarations_only: bool) -> Option<Summary> {
-    let text = match fs::read_to_string(path).ok() {
-        None => return None,
-        Some(text) => text,
-    };
+    let text = fs::read_to_string(path).ok().or_none()?;
     return summarize(path.to_path_buf(), text, declarations_only);
 }

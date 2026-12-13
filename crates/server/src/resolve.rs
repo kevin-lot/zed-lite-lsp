@@ -9,6 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use tree_sitter::Node;
+use zed_lite_lsp_exit::OrNone as _;
 
 use crate::index::{self, Decl, FileId, ImplRef, Kind, ModId};
 use crate::offset::{to_u32, to_usize};
@@ -125,18 +126,13 @@ impl<'world> Resolver<'world> {
                 });
             }
         }
-        let index = match self.world.index(src) {
-            None => return None,
-            Some(index) => index,
-        };
-        let parsed = match index
+        let index = self.world.index(src).or_none()?;
+        let parsed = index
             .file_path(file)
             .and_then(|path| return self.world.text(path))
             .and_then(Parsed::new)
-        {
-            None => return None,
-            Some(parsed) => Rc::new(parsed),
-        };
+            .or_none()?;
+        let parsed = Rc::new(parsed);
         let mut cache = self.cache.borrow_mut();
         if cache.len() >= CACHE_SIZE {
             cache.clear();
@@ -147,14 +143,11 @@ impl<'world> Resolver<'world> {
 
     /// The parse of a file of an index: the root of the request, or a dependency.
     pub fn ctx_of_path(&self, src: Src, path: &Path) -> Option<Ctx> {
-        let file = match self
+        let file = self
             .world
             .index(src)
             .and_then(|index| return index.file(path))
-        {
-            None => return None,
-            Some(file) => file,
-        };
+            .or_none()?;
         return self.ctx(src, file);
     }
 
@@ -225,27 +218,15 @@ impl<'world> Resolver<'world> {
 
     /// The child module that a `mod name;` item declares.
     pub fn mod_item_target(&self, ctx: &Ctx, name: Node<'_>) -> Option<Res> {
-        let module = match self.module_at(ctx, name) {
-            None => return None,
-            Some(module) => module,
-        };
-        let index = match self.world.index(ctx.src) {
-            None => return None,
-            Some(index) => index,
-        };
-        let child = match child_module(&index, module, ctx.parsed.text_of(name)) {
-            None => return None,
-            Some(child) => child,
-        };
+        let module = self.module_at(ctx, name).or_none()?;
+        let index = self.world.index(ctx.src).or_none()?;
+        let child = child_module(&index, module, ctx.parsed.text_of(name)).or_none()?;
         return Some(Res::Module(ctx.src, child));
     }
 
     /// The file of a module that is a file, not an inline `mod m { … }`.
     pub fn module_file(&self, src: Src, module: ModId) -> Option<FileId> {
-        let index = match self.world.index(src) {
-            None => return None,
-            Some(index) => index,
-        };
+        let index = self.world.index(src).or_none()?;
         return index.module_file(module);
     }
 
@@ -409,38 +390,29 @@ impl<'world> Resolver<'world> {
 
     /// The type of the expression in front of a call.
     fn call_type(&self, ctx: &Ctx, call: Node<'_>) -> Option<Ty> {
-        let mut function = match call.child_by_field_name("function") {
-            None => return None,
-            Some(function) => function,
-        };
+        let mut function = call.child_by_field_name("function").or_none()?;
         if function.kind() == "generic_function" {
-            function = match function.child_by_field_name("function") {
-                None => return None,
-                Some(inner) => inner,
-            };
+            function = function.child_by_field_name("function").or_none()?;
         }
         match function.kind() {
             "field_expression" => {
-                let receiver = match self.value_type(ctx, function) {
-                    None => return None,
-                    Some(receiver) => receiver,
-                };
-                let field = match function.child_by_field_name("field") {
-                    None => return None,
-                    Some(field) => ctx.parsed.text_of(field),
-                };
-                let target = match self.members(&receiver, field, true).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let receiver = self.value_type(ctx, function).or_none()?;
+                let field = function.child_by_field_name("field").or_none()?;
+                let field = ctx.parsed.text_of(field);
+                let target = self
+                    .members(&receiver, field, true)
+                    .into_iter()
+                    .next()
+                    .or_none()?;
                 return self.fn_return(&target, &receiver);
             }
             "identifier" => {
                 let name = ctx.parsed.text_of(function);
-                let target = match self.lookup(ctx, function, name, Ns::Any).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let target = self
+                    .lookup(ctx, function, name, Ns::Any)
+                    .into_iter()
+                    .next()
+                    .or_none()?;
                 return self.callee_type(&target, &Ty::Unknown);
             }
             "scoped_identifier" => {
@@ -448,10 +420,11 @@ impl<'world> Resolver<'world> {
                     .child_by_field_name("path")
                     .and_then(|path| return self.resolve_path(ctx, path).into_iter().next())
                     .map_or(Ty::Unknown, |res| return self.ty_of_res(&res));
-                let target = match self.resolve_path(ctx, function).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let target = self
+                    .resolve_path(ctx, function)
+                    .into_iter()
+                    .next()
+                    .or_none()?;
                 return self.callee_type(&target, &qualifier);
             }
             _ => return None,
@@ -473,18 +446,12 @@ impl<'world> Resolver<'world> {
 
     /// The crate root of a crate name: a crate of the same index, or a dependency.
     fn crate_res(&self, src: Src, name: &str) -> Option<Res> {
-        let index = match self.world.index(src) {
-            None => return None,
-            Some(index) => index,
-        };
+        let index = self.world.index(src).or_none()?;
         match index.crate_named(name) {
             None => {}
             Some(module) => return Some(Res::Module(src, module)),
         }
-        let root = match self.world.index(Src::Root(self.root)) {
-            None => return None,
-            Some(root) => root,
-        };
+        let root = self.world.index(Src::Root(self.root)).or_none()?;
         match root.crate_named(name) {
             None => {}
             Some(module) => return Some(Res::Module(Src::Root(self.root), module)),
@@ -538,24 +505,18 @@ impl<'world> Resolver<'world> {
 
     /// The `Target` of an `impl Deref`.
     fn deref_target(&self, ctx: &Ctx, node: Node<'_>, self_ty: &Ty) -> Option<Ty> {
-        let body = match node.child_by_field_name("body") {
-            None => return None,
-            Some(body) => body,
-        };
-        let target = match parse::children(body).into_iter().find(|child| {
-            return child.kind() == "type_item" && item_name(ctx, *child) == Some("Target");
-        }) {
-            None => return None,
-            Some(target) => target,
-        };
+        let body = node.child_by_field_name("body").or_none()?;
+        let target = parse::children(body)
+            .into_iter()
+            .find(|child| {
+                return child.kind() == "type_item" && item_name(ctx, *child) == Some("Target");
+            })
+            .or_none()?;
         let subst = Subst {
             params: Vec::new(),
             self_ty: Some(self_ty.clone()),
         };
-        let type_node = match target.child_by_field_name("type") {
-            None => return None,
-            Some(type_node) => type_node,
-        };
+        let type_node = target.child_by_field_name("type").or_none()?;
         return self.ty_from_type(ctx, type_node, &subst);
     }
 
@@ -612,22 +573,10 @@ impl<'world> Resolver<'world> {
 
     /// The type of a field, with the generic arguments of its owner.
     fn field_type(&self, field: &Res, owner: &Ty) -> Option<Ty> {
-        let def = match self.def(field) {
-            None => return None,
-            Some(def) => def,
-        };
-        let ctx = match self.ctx(def.src, def.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
-        let node = match name_node(&ctx, def.start, def.end) {
-            None => return None,
-            Some(node) => node,
-        };
-        let parent = match node.parent() {
-            None => return None,
-            Some(parent) => parent,
-        };
+        let def = self.def(field).or_none()?;
+        let ctx = self.ctx(def.src, def.file).or_none()?;
+        let node = name_node(&ctx, def.start, def.end).or_none()?;
+        let parent = node.parent().or_none()?;
         // The node of a tuple field is its type: its parent is the list of the fields.
         let (declared, list) = match parent.kind() {
             "field_declaration" => (parent.child_by_field_name("type"), parent.parent()),
@@ -715,18 +664,9 @@ impl<'world> Resolver<'world> {
             Res::Item(src, decl) => (src, decl),
             Res::Local(_) | Res::Module(..) => return None,
         };
-        let ctx = match self.ctx(*src, decl.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
-        let item = match declaration_node(&ctx, decl) {
-            None => return None,
-            Some(item) => item,
-        };
-        let return_type = match item.child_by_field_name("return_type") {
-            None => return None,
-            Some(return_type) => return_type,
-        };
+        let ctx = self.ctx(*src, decl.file).or_none()?;
+        let item = declaration_node(&ctx, decl).or_none()?;
+        let return_type = item.child_by_field_name("return_type").or_none()?;
         let mut params = Vec::new();
         let owner = item.parent().and_then(|node| return node.parent());
         match owner.filter(|owner| return owner.kind() == "impl_item") {
@@ -870,61 +810,43 @@ impl<'world> Resolver<'world> {
     }
 
     fn infer_inner(&self, ctx: &Ctx, node: Node<'_>) -> Option<Ty> {
-        let _guard = match self.guard() {
-            None => return None,
-            Some(guard) => guard,
-        };
+        let _guard = self.guard().or_none()?;
         match node.kind() {
             "array_expression" => {
-                let first = match parse::children(node).into_iter().next() {
-                    None => return None,
-                    Some(first) => first,
-                };
+                let first = parse::children(node).into_iter().next().or_none()?;
                 return Some(Ty::Array(Box::new(self.infer(ctx, first))));
             }
             "call_expression" => return self.call_type(ctx, node),
             "field_expression" => {
-                let receiver = match self.value_type(ctx, node) {
-                    None => return None,
-                    Some(receiver) => receiver,
-                };
-                let field = match node.child_by_field_name("field") {
-                    None => return None,
-                    Some(field) => ctx.parsed.text_of(field),
-                };
-                let target = match self.members(&receiver, field, false).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let receiver = self.value_type(ctx, node).or_none()?;
+                let field = node.child_by_field_name("field").or_none()?;
+                let field = ctx.parsed.text_of(field);
+                let target = self
+                    .members(&receiver, field, false)
+                    .into_iter()
+                    .next()
+                    .or_none()?;
                 return self.field_type(&target, &receiver);
             }
             "identifier" => {
                 let text = ctx.parsed.text_of(node);
-                let target = match self.lookup(ctx, node, text, Ns::Any).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let target = self
+                    .lookup(ctx, node, text, Ns::Any)
+                    .into_iter()
+                    .next()
+                    .or_none()?;
                 return Some(self.ty_of_res(&target));
             }
             "index_expression" => {
-                let array = match parse::children(node).into_iter().next() {
-                    None => return None,
-                    Some(array) => array,
-                };
+                let array = parse::children(node).into_iter().next().or_none()?;
                 return element_of(self.infer(ctx, array));
             }
             "parenthesized_expression" | "reference_expression" | "unary_expression" => {
-                let inner = match parse::children(node).into_iter().last() {
-                    None => return None,
-                    Some(inner) => inner,
-                };
+                let inner = parse::children(node).into_iter().last().or_none()?;
                 return Some(self.infer(ctx, inner));
             }
             "scoped_identifier" => {
-                let target = match self.resolve_path(ctx, node).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let target = self.resolve_path(ctx, node).into_iter().next().or_none()?;
                 return Some(self.ty_of_res(&target));
             }
             "self" => return Some(self.self_type(ctx, node)),
@@ -1180,14 +1102,8 @@ impl<'world> Resolver<'world> {
 
     /// The module of a node: the module of its file, then the inline modules around it.
     fn module_at(&self, ctx: &Ctx, node: Node<'_>) -> Option<ModId> {
-        let index = match self.world.index(ctx.src) {
-            None => return None,
-            Some(index) => index,
-        };
-        let mut module = match index.module_of(ctx.file) {
-            None => return None,
-            Some(module) => module,
-        };
+        let index = self.world.index(ctx.src).or_none()?;
+        let mut module = index.module_of(ctx.file).or_none()?;
         let mut names = Vec::new();
         let mut current = node.parent();
         while let Some(scope) = current {
@@ -1197,50 +1113,29 @@ impl<'world> Resolver<'world> {
             current = scope.parent();
         }
         for name in names.iter().rev() {
-            module = match child_module(&index, module, name) {
-                None => return None,
-                Some(child) => child,
-            };
+            module = child_module(&index, module, name).or_none()?;
         }
         return Some(module);
     }
 
     /// The `mod` item that declares a module.
     fn module_decl(&self, src: Src, module: ModId) -> Option<Def> {
-        let index = match self.world.index(src) {
-            None => return None,
-            Some(index) => index,
-        };
-        let info = match index.module(module) {
-            None => return None,
-            Some(info) => info,
-        };
-        let parent = match info.parent {
-            None => return None,
-            Some(parent) => parent,
-        };
-        let decl = match index
+        let index = self.world.index(src).or_none()?;
+        let info = index.module(module).or_none()?;
+        let parent = info.parent.or_none()?;
+        let decl = index
             .decls_named(index.text(info.name))
             .iter()
             .find(|decl| return decl.kind == Kind::Mod && decl.module == parent)
             .copied()
-        {
-            None => return None,
-            Some(decl) => decl,
-        };
+            .or_none()?;
         return self.def(&Res::Item(src, decl));
     }
 
     /// The trait of a trait item.
     fn owner_trait(&self, item: &Res) -> Option<Res> {
-        let def = match self.def(item) {
-            None => return None,
-            Some(def) => def,
-        };
-        let ctx = match self.ctx(def.src, def.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
+        let def = self.def(item).or_none()?;
+        let ctx = self.ctx(def.src, def.file).or_none()?;
         let mut current = name_node(&ctx, def.start, def.end).and_then(|node| return node.parent());
         while let Some(node) = current {
             if node.kind() == "trait_item" {
@@ -1293,30 +1188,18 @@ impl<'world> Resolver<'world> {
         if !matches!(decl.kind, Kind::Const | Kind::Method | Kind::TypeAlias) {
             return None;
         }
-        let ctx = match self.ctx(*src, decl.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
-        let name_node = match name_node(&ctx, decl.start, decl.end) {
-            None => return None,
-            Some(name_node) => name_node,
-        };
+        let ctx = self.ctx(*src, decl.file).or_none()?;
+        let name_node = name_node(&ctx, decl.start, decl.end).or_none()?;
         let name = ctx.parsed.text_of(name_node);
-        let owner = match name_node
+        let owner = name_node
             .parent()
             .and_then(|item| return item.parent())
             .and_then(|body| return body.parent())
-        {
-            None => return None,
-            Some(owner) => owner,
-        };
+            .or_none()?;
         let mut found = Vec::new();
         let trait_res = match owner.kind() {
             "impl_item" => {
-                let trait_node = match owner.child_by_field_name("trait") {
-                    None => return None,
-                    Some(trait_node) => trait_node,
-                };
+                let trait_node = owner.child_by_field_name("trait").or_none()?;
                 let traits = self.traits_of_type(&ctx, trait_node);
                 for item in &traits {
                     found.extend(self.trait_items(*item, name, &mut HashSet::new()));
@@ -1338,15 +1221,9 @@ impl<'world> Resolver<'world> {
     }
 
     fn resolve_node_inner(&self, ctx: &Ctx, node: Node<'_>) -> Option<Vec<Res>> {
-        let _guard = match self.guard() {
-            None => return None,
-            Some(guard) => guard,
-        };
+        let _guard = self.guard().or_none()?;
         let text = ctx.parsed.text_of(node);
-        let parent = match node.parent() {
-            None => return None,
-            Some(parent) => parent,
-        };
+        let parent = node.parent().or_none()?;
         match self.declared_at(ctx, node, parent) {
             None => {}
             Some(found) => return Some(found),
@@ -1358,10 +1235,7 @@ impl<'world> Resolver<'world> {
                     return call.kind() == "call_expression"
                         && call.child_by_field_name("function") == Some(parent);
                 });
-                let receiver = match self.value_type(ctx, parent) {
-                    None => return None,
-                    Some(receiver) => receiver,
-                };
+                let receiver = self.value_type(ctx, parent).or_none()?;
                 let members = self.members(&receiver, text, call);
                 if members.is_empty() && matches!(receiver, Ty::Unknown) {
                     return Some(self.by_name(ctx, node, text, &[Kind::Field, Kind::Method]));
@@ -1481,10 +1355,7 @@ impl<'world> Resolver<'world> {
         while let Some(scope) = current {
             match scope.kind() {
                 "impl_item" => {
-                    let own = match scope.child_by_field_name("type") {
-                        None => return None,
-                        Some(own) => own,
-                    };
+                    let own = scope.child_by_field_name("type").or_none()?;
                     return self.resolve_path(ctx, own).into_iter().next();
                 }
                 "trait_item" => {
@@ -1605,25 +1476,13 @@ impl<'world> Resolver<'world> {
         name: &str,
         seen: &mut HashSet<Def>,
     ) -> Option<Vec<Res>> {
-        let _guard = match self.guard() {
-            None => return None,
-            Some(guard) => guard,
-        };
-        let def = match self.def(&Res::Item(item.0, item.1)) {
-            None => return None,
-            Some(def) => def,
-        };
+        let _guard = self.guard().or_none()?;
+        let def = self.def(&Res::Item(item.0, item.1)).or_none()?;
         if !seen.insert(def) {
             return None;
         }
-        let ctx = match self.ctx(item.0, item.1.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
-        let node = match declaration_node(&ctx, &item.1) {
-            None => return None,
-            Some(node) => node,
-        };
+        let ctx = self.ctx(item.0, item.1.file).or_none()?;
+        let node = declaration_node(&ctx, &item.1).or_none()?;
         match node.child_by_field_name("body") {
             None => {}
             Some(body) => {
@@ -1667,18 +1526,9 @@ impl<'world> Resolver<'world> {
 
     /// The type node of a field of a tuple struct or variant.
     fn tuple_field(&self, item: (Src, Decl), position: usize) -> Option<Res> {
-        let ctx = match self.ctx(item.0, item.1.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
-        let node = match declaration_node(&ctx, &item.1) {
-            None => return None,
-            Some(node) => node,
-        };
-        let body = match node.child_by_field_name("body") {
-            None => return None,
-            Some(body) => body,
-        };
+        let ctx = self.ctx(item.0, item.1.file).or_none()?;
+        let node = declaration_node(&ctx, &item.1).or_none()?;
+        let body = node.child_by_field_name("body").or_none()?;
         if body.kind() != "ordered_field_declaration_list" {
             return None;
         }
@@ -1691,10 +1541,7 @@ impl<'world> Resolver<'world> {
 
     /// The type that a type node names.
     fn ty_from_type(&self, ctx: &Ctx, node: Node<'_>, subst: &Subst) -> Option<Ty> {
-        let _guard = match self.guard() {
-            None => return None,
-            Some(guard) => guard,
-        };
+        let _guard = self.guard().or_none()?;
         match node.kind() {
             "abstract_type" | "dynamic_type" => {
                 return node
@@ -1708,13 +1555,10 @@ impl<'world> Resolver<'world> {
                 });
             }
             "generic_type" => {
-                let base = match node
+                let base = node
                     .child_by_field_name("type")
                     .and_then(|inner| return self.ty_from_type(ctx, inner, subst))
-                {
-                    None => return None,
-                    Some(base) => base,
-                };
+                    .or_none()?;
                 let item = match base {
                     Ty::Adt(adt) => adt.item,
                     Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => return Some(base),
@@ -1742,24 +1586,15 @@ impl<'world> Resolver<'world> {
                             .unwrap_or_else(|| return self.self_type(ctx, node)),
                     );
                 }
-                let target = match self.resolve_path(ctx, node).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let target = self.resolve_path(ctx, node).into_iter().next().or_none()?;
                 return Some(self.ty_of_res(&target));
             }
             "pointer_type" | "reference_type" => {
-                let inner = match node.child_by_field_name("type") {
-                    None => return None,
-                    Some(inner) => inner,
-                };
+                let inner = node.child_by_field_name("type").or_none()?;
                 return self.ty_from_type(ctx, inner, subst);
             }
             "scoped_identifier" | "scoped_type_identifier" => {
-                let target = match self.resolve_path(ctx, node).into_iter().next() {
-                    None => return None,
-                    Some(target) => target,
-                };
+                let target = self.resolve_path(ctx, node).into_iter().next().or_none()?;
                 return Some(self.ty_of_res(&target));
             }
             _ => return None,
@@ -1769,30 +1604,21 @@ impl<'world> Resolver<'world> {
     /// The type of the field that a field pattern binds. `child` is the bound pattern.
     fn ty_of_field_pattern(&self, ctx: &Ctx, pattern: Node<'_>, child: Node<'_>) -> Option<Ty> {
         let name = pattern.child_by_field_name("name").unwrap_or(child);
-        let field = match self
+        let field = self
             .struct_field(ctx, pattern, ctx.parsed.text_of(name))
             .into_iter()
             .next()
-        {
-            None => return None,
-            Some(field) => field,
-        };
+            .or_none()?;
         return self.field_type(&field, &Ty::Unknown);
     }
 
     fn ty_of_item(&self, src: Src, decl: Decl) -> Option<Ty> {
         match decl.kind {
             Kind::Const | Kind::Static | Kind::TypeAlias => {
-                let ctx = match self.ctx(src, decl.file) {
-                    None => return None,
-                    Some(ctx) => ctx,
-                };
-                let node = match declaration_node(&ctx, &decl)
+                let ctx = self.ctx(src, decl.file).or_none()?;
+                let node = declaration_node(&ctx, &decl)
                     .and_then(|item| return item.child_by_field_name("type"))
-                {
-                    None => return None,
-                    Some(node) => node,
-                };
+                    .or_none()?;
                 return self.ty_from_type(&ctx, node, &Subst::default());
             }
             Kind::Enum | Kind::Struct | Kind::Union => {
@@ -1804,18 +1630,9 @@ impl<'world> Resolver<'world> {
             Kind::Field | Kind::Fn | Kind::Macro | Kind::Method | Kind::Mod => return None,
             Kind::Trait => return Some(Ty::Bounds(vec![(src, decl)])),
             Kind::Variant => {
-                let index = match self.world.index(src) {
-                    None => return None,
-                    Some(index) => index,
-                };
-                let owner = match decl.owner {
-                    None => return None,
-                    Some(owner) => index.text(owner),
-                };
-                let ctx = match self.ctx(src, decl.file) {
-                    None => return None,
-                    Some(ctx) => ctx,
-                };
+                let index = self.world.index(src).or_none()?;
+                let owner = index.text(decl.owner.or_none()?);
+                let ctx = self.ctx(src, decl.file).or_none()?;
                 return index
                     .decls_named(owner)
                     .iter()
@@ -1832,18 +1649,9 @@ impl<'world> Resolver<'world> {
 
     /// The type of a binding or of a generic parameter.
     fn ty_of_local(&self, def: Def) -> Option<Ty> {
-        let ctx = match self.ctx(def.src, def.file) {
-            None => return None,
-            Some(ctx) => ctx,
-        };
-        let node = match name_node(&ctx, def.start, def.end) {
-            None => return None,
-            Some(node) => node,
-        };
-        let parent = match node.parent() {
-            None => return None,
-            Some(parent) => parent,
-        };
+        let ctx = self.ctx(def.src, def.file).or_none()?;
+        let node = name_node(&ctx, def.start, def.end).or_none()?;
+        let parent = node.parent().or_none()?;
         if parent.kind() == "type_parameter" {
             return Some(self.generic_bounds(&ctx, parent));
         }
@@ -1865,10 +1673,7 @@ impl<'world> Resolver<'world> {
                     return self.value_type(&ctx, scope);
                 }
                 "parameter" => {
-                    let type_node = match scope.child_by_field_name("type") {
-                        None => return None,
-                        Some(type_node) => type_node,
-                    };
+                    let type_node = scope.child_by_field_name("type").or_none()?;
                     return self.ty_from_type(&ctx, type_node, &Subst::default());
                 }
                 "tuple_struct_pattern" => return self.ty_of_tuple_pattern(&ctx, scope, child),
@@ -1882,28 +1687,20 @@ impl<'world> Resolver<'world> {
 
     /// The type of the tuple field at the place of `child` in a tuple struct pattern.
     fn ty_of_tuple_pattern(&self, ctx: &Ctx, pattern: Node<'_>, child: Node<'_>) -> Option<Ty> {
-        let type_node = match pattern.child_by_field_name("type") {
-            None => return None,
-            Some(type_node) => type_node,
-        };
-        let position = match parse::children(pattern)
+        let type_node = pattern.child_by_field_name("type").or_none()?;
+        let position = parse::children(pattern)
             .into_iter()
             .filter(|part| return *part != type_node)
             .position(|part| return part == child)
-        {
-            None => return None,
-            Some(position) => position,
-        };
-        let field = match self
+            .or_none()?;
+        let field = self
             .resolve_path(ctx, type_node)
             .into_iter()
             .find_map(|res| match res {
                 Res::Item(src, decl) => return self.tuple_field((src, decl), position),
                 Res::Local(_) | Res::Module(..) => return None,
-            }) {
-            None => return None,
-            Some(field) => field,
-        };
+            })
+            .or_none()?;
         return self.field_type(&field, &Ty::Unknown);
     }
 
@@ -1998,10 +1795,7 @@ struct Subst {
 pub fn ident_at(parsed: &Parsed, offset: usize) -> Option<Node<'_>> {
     let root = parsed.tree.root_node();
     for at in [offset, offset.saturating_sub(1)] {
-        let node = match root.descendant_for_byte_range(at, at) {
-            None => return None,
-            Some(node) => node,
-        };
+        let node = root.descendant_for_byte_range(at, at).or_none()?;
         let kind = node.kind();
         if parse::is_identifier(kind) || matches!(kind, "crate" | "self" | "super") {
             return Some(node);
@@ -2028,10 +1822,7 @@ pub fn name_node(ctx: &Ctx, start: u32, end: u32) -> Option<Node<'_>> {
 }
 
 fn child_module(index: &index::Index, module: ModId, name: &str) -> Option<ModId> {
-    let parent = match index.module(module) {
-        None => return None,
-        Some(parent) => parent,
-    };
+    let parent = index.module(module).or_none()?;
     return parent.children.iter().copied().find(|child| {
         return index
             .module(*child)
@@ -2049,10 +1840,7 @@ fn condition_binding<'tree>(ctx: &Ctx, condition: Node<'tree>, name: &str) -> Op
                 .next_back();
         }
         "let_condition" => {
-            let pattern = match condition.child_by_field_name("pattern") {
-                None => return None,
-                Some(pattern) => pattern,
-            };
+            let pattern = condition.child_by_field_name("pattern").or_none()?;
             return pattern_binding(ctx, pattern, name);
         }
         _ => return None,
@@ -2061,10 +1849,7 @@ fn condition_binding<'tree>(ctx: &Ctx, condition: Node<'tree>, name: &str) -> Op
 
 /// The item of a declaration: the parent of its name.
 fn declaration_node<'ctx>(ctx: &'ctx Ctx, decl: &Decl) -> Option<Node<'ctx>> {
-    let name = match name_node(ctx, decl.start, decl.end) {
-        None => return None,
-        Some(name) => name,
-    };
+    let name = name_node(ctx, decl.start, decl.end).or_none()?;
     return name.parent();
 }
 
@@ -2246,10 +2031,7 @@ fn parameters_binding<'tree>(
         .into_iter()
         .find_map(|param| match param.kind() {
             "parameter" => {
-                let pattern = match param.child_by_field_name("pattern") {
-                    None => return None,
-                    Some(pattern) => pattern,
-                };
+                let pattern = param.child_by_field_name("pattern").or_none()?;
                 return pattern_binding(ctx, pattern, name);
             }
             _ => return pattern_binding(ctx, param, name),
@@ -2289,21 +2071,15 @@ fn special_module(index: &index::Index, module: ModId, keyword: &str) -> Option<
         "crate" => {
             let mut current = module;
             loop {
-                match index.module(current) {
-                    None => return None,
-                    Some(info) => match info.parent {
-                        None => return Some(current),
-                        Some(parent) => current = parent,
-                    },
+                match index.module(current).or_none()?.parent {
+                    None => return Some(current),
+                    Some(parent) => current = parent,
                 }
             }
         }
         "self" => return Some(module),
         "super" => {
-            let info = match index.module(module) {
-                None => return None,
-                Some(info) => info,
-            };
+            let info = index.module(module).or_none()?;
             return info.parent;
         }
         _ => return None,
@@ -2313,10 +2089,7 @@ fn special_module(index: &index::Index, module: ModId, keyword: &str) -> Option<
 /// The path before a name in a `use` tree: `use a::{b, c::d}` gives `a` for `b` and for `c`.
 /// `None` outside a `use` tree, and for the later segments of a scoped path.
 fn use_prefix(ctx: &Ctx, node: Node<'_>) -> Option<Vec<String>> {
-    let parent = match node.parent() {
-        None => return None,
-        Some(parent) => parent,
-    };
+    let parent = node.parent().or_none()?;
     if matches!(
         parent.kind(),
         "scoped_identifier" | "scoped_use_list" | "use_wildcard"

@@ -7,6 +7,7 @@ use zed_extension_api::{
     self as zed, Architecture, DownloadedFileType, GithubReleaseOptions, LanguageServerId,
     LanguageServerInstallationStatus as Status, Os, Result,
 };
+use zed_lite_lsp_exit::OrError as _;
 
 use crate::BINARY;
 
@@ -20,10 +21,7 @@ const WORK_DIR: &str = ".";
 /// network, a version of an earlier download is used.
 pub(crate) fn server(id: &LanguageServerId) -> Result<String> {
     let (os, architecture) = zed::current_platform();
-    let asset_name = match asset_name(os, architecture) {
-        Err(error) => return Err(error),
-        Ok(asset_name) => asset_name,
-    };
+    let asset_name = asset_name(os, architecture).or_error()?;
     match update(id, &asset_name) {
         Err(error) => return installed(Path::new(WORK_DIR)).pop().ok_or(error),
         Ok(file_name) => return Ok(file_name),
@@ -51,10 +49,7 @@ fn install(url: &str, file_name: &str) -> Result<()> {
         .and_then(|()| {
             return fs::rename(PARTIAL, file_name).map_err(|error| return error.to_string());
         });
-    match downloaded {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    downloaded.or_error()?;
     for old in installed(Path::new(WORK_DIR)) {
         if old != file_name {
             // An old version that stays does no harm: the next download removes it.
@@ -97,10 +92,7 @@ fn update(id: &LanguageServerId, asset_name: &str) -> Result<String> {
         pre_release: false,
         require_assets: true,
     };
-    let release = match zed::latest_github_release(REPOSITORY, options) {
-        Err(error) => return Err(error),
-        Ok(release) => release,
-    };
+    let release = zed::latest_github_release(REPOSITORY, options).or_error()?;
     let file_name = format!("{BINARY}-{}", release.version);
     if Path::new(&file_name).is_file() {
         return Ok(file_name);

@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use zed_lite_lsp_exit::OrNone as _;
+
 use crate::index::{self, Index, ModId};
 use crate::layout::{self, Dep};
 use crate::offset::to_usize;
@@ -69,23 +71,14 @@ impl World {
 
     /// The crate root of a dependency of a root. It indexes the dependency on first use.
     pub fn dep_crate(&self, root: u32, name: &str) -> Option<(Src, ModId)> {
-        let dep = match self
+        let dep = self
             .roots
             .get(to_usize(root))
             .and_then(|info| return info.deps.get(name))
-        {
-            None => return None,
-            Some(dep) => dep,
-        };
+            .or_none()?;
         let mut store = self.deps.borrow_mut();
-        let id = match store.id(&dep.dir) {
-            None => return None,
-            Some(id) => id,
-        };
-        let index = match store.indexes.get(to_usize(id)) {
-            None => return None,
-            Some(index) => index,
-        };
+        let id = store.id(&dep.dir).or_none()?;
+        let index = store.indexes.get(to_usize(id)).or_none()?;
         return index
             .crate_named(&dep.lib)
             .or_else(|| return index.library())
@@ -141,14 +134,8 @@ impl World {
         if self.dirty_deps.contains(file) {
             return None;
         }
-        let (root, dir) = match self.dep_root(file) {
-            None => return None,
-            Some(value) => value,
-        };
-        let id = match self.deps.borrow_mut().id(&dir) {
-            None => return None,
-            Some(id) => id,
-        };
+        let (root, dir) = self.dep_root(file).or_none()?;
+        let id = self.deps.borrow_mut().id(&dir).or_none()?;
         return Some((root, Src::Dep(id)));
     }
 
@@ -204,16 +191,13 @@ impl World {
 
     /// The deepest root that holds the file.
     pub fn root_of(&self, file: &Path) -> Option<u32> {
-        let (id, _) = match self
+        let (id, _) = self
             .roots
             .iter()
             .enumerate()
             .filter(|(_, root)| return file.starts_with(&root.dir))
             .max_by_key(|(_, root)| return root.dir.components().count())
-        {
-            None => return None,
-            Some(value) => value,
-        };
+            .or_none()?;
         return u32::try_from(id).ok();
     }
 
@@ -243,14 +227,11 @@ impl World {
     /// A root that uses the dependency of a file, and the folder of this dependency.
     fn dep_root(&self, file: &Path) -> Option<(u32, PathBuf)> {
         return self.roots.iter().enumerate().find_map(|(root, info)| {
-            let dep = match info
+            let dep = info
                 .deps
                 .values()
                 .find(|dep| return file.starts_with(&dep.dir))
-            {
-                None => return None,
-                Some(dep) => dep,
-            };
+                .or_none()?;
             return u32::try_from(root)
                 .ok()
                 .map(|id| return (id, dep.dir.clone()));
@@ -302,10 +283,7 @@ impl DepStore {
             .into_iter()
             .filter(|file| return !skipped.iter().any(|skip| return file.starts_with(skip)))
             .collect();
-        let id = match u32::try_from(self.indexes.len()).ok() {
-            None => return None,
-            Some(id) => id,
-        };
+        let id = u32::try_from(self.indexes.len()).ok().or_none()?;
         self.indexes.push(Rc::new(Index::build(&files, true)));
         self.by_dir.insert(dir.to_path_buf(), id);
         return Some(id);

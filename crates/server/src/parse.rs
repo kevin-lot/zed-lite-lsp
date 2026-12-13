@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use tree_sitter::{Node, Parser, Tree};
+use zed_lite_lsp_exit::OrNone as _;
 
 thread_local! {
     // A parser is not `Sync`: each indexing thread has its own.
@@ -18,10 +19,7 @@ pub struct Parsed {
 impl Parsed {
     #[must_use]
     pub fn new(text: String) -> Option<Self> {
-        let tree = match parse(&text) {
-            None => return None,
-            Some(tree) => tree,
-        };
+        let tree = parse(&text).or_none()?;
         return Some(Self { text, tree });
     }
 
@@ -61,10 +59,7 @@ pub fn parse(text: &str) -> Option<Tree> {
             }
             *slot = Some(parser);
         }
-        let parser = match slot.as_mut() {
-            None => return None,
-            Some(parser) => parser,
-        };
+        let parser = slot.as_mut().or_none()?;
         return parser.parse(text, None);
     });
 }
@@ -74,18 +69,12 @@ pub fn parse(text: &str) -> Option<Tree> {
 pub fn type_name<'tree>(node: Node<'tree>, text: &'tree str) -> Option<&'tree str> {
     match node.kind() {
         "generic_type" | "reference_type" => {
-            let inner = match node.child_by_field_name("type") {
-                None => return None,
-                Some(inner) => inner,
-            };
+            let inner = node.child_by_field_name("type").or_none()?;
             return type_name(inner, text);
         }
         "identifier" | "type_identifier" => return text.get(node.byte_range()),
         "scoped_identifier" | "scoped_type_identifier" => {
-            let name = match node.child_by_field_name("name") {
-                None => return None,
-                Some(name) => name,
-            };
+            let name = node.child_by_field_name("name").or_none()?;
             return text.get(name.byte_range());
         }
         _ => return None,

@@ -12,7 +12,9 @@ New code does not add a dependency to tokio or to a compiler crate (`rustc_*`, `
 
 ## Modules
 
-All the code is in `crates/server/src`.
+The code of the server is in `crates/server/src`. `crates/exit` gives the names of the early exits,
+`or_error()` on a `Result` and `or_none()` on an `Option`, before each `?`. The server and the
+extension use it.
 
 | Module | What it does |
 |---|---|

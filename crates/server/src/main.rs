@@ -16,6 +16,7 @@ use zed_lite_lsp::parse::{self, Parsed};
 use zed_lite_lsp::query;
 use zed_lite_lsp::server;
 use zed_lite_lsp::world::{Src, World};
+use zed_lite_lsp_exit::OrError as _;
 
 const USAGE: &str = "usage: zed-lite-lsp [--version | definition|references <file>:<line>:<column>
                      | index [--deps | --walk] <folder>...]
@@ -81,10 +82,7 @@ fn at_place(command: &str, args: &[String]) -> io::Result<ExitCode> {
         let target = world.text(&loc.path).unwrap_or_default();
         let target_line = line_at(&target, to_usize(loc.start));
         let usage = format!("{}:{target_line}", loc.path.display());
-        match console::print(&usage) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        console::print(&usage).or_error()?;
     }
     return Ok(ExitCode::SUCCESS);
 }
@@ -120,35 +118,20 @@ fn index(args: &[String]) -> io::Result<ExitCode> {
                     stats.occurrences,
                     stats.names
                 );
-                match console::print(&line) {
-                    Err(error) => return Err(error),
-                    Ok(()) => {}
-                }
+                console::print(&line).or_error()?;
             }
         }
     }
     let roots_time = Elapsed(roots_start.elapsed());
-    match console::print(&format!("roots indexed in {roots_time}")) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    console::print(&format!("roots indexed in {roots_time}")).or_error()?;
     if deps {
-        match index_dependencies(&world) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        index_dependencies(&world).or_error()?;
     }
     if walk {
-        match measure_walk(&world) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        measure_walk(&world).or_error()?;
     }
     for line in memory_lines() {
-        match console::print(&line) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        console::print(&line).or_error()?;
     }
     return Ok(ExitCode::SUCCESS);
 }
@@ -198,10 +181,7 @@ fn measure_walk(world: &World) -> io::Result<()> {
         world.indexed_dependencies(),
         Elapsed(start.elapsed())
     );
-    match console::print(&names) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    console::print(&names).or_error()?;
     return console::print(&format!(
         "slowest definition: {} at {}",
         Elapsed(walk.slowest),
