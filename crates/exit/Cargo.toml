@@ -1,0 +1,10 @@
+[lints]
+workspace = true
+
+[package]
+description = "Names for the early exits: or_error() and or_none()"
+edition.workspace = true
+license.workspace = true
+name = "zed-lite-lsp-exit"
+rust-version.workspace = true
+version.workspace = true

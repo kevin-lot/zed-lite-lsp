@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use zed_lite_lsp::offset::to_usize;
 use zed_lite_lsp::query;
 use zed_lite_lsp::world::World;
+use zed_lite_lsp_exit::OrError as _;
 
 /// The files of a case, without the markers, and the place of each marker.
 pub(crate) struct Case {
@@ -227,10 +228,12 @@ pub(crate) fn request(client: &Connection, id: i32, method: &str, params: Value)
 pub(crate) fn run_case(source: &str) -> Result<(), String> {
     let fixture = Fixture::new(source);
     let root = &fixture.root;
-    let reference = match fixture.case.reference.as_ref().ok_or("no <ref> marker") {
-        Err(error) => return Err(error.into()),
-        Ok(reference) => reference,
-    };
+    let reference = fixture
+        .case
+        .reference
+        .as_ref()
+        .ok_or("no <ref> marker")
+        .or_error()?;
     let found = query::definition(
         &fixture.world,
         &root.path().join(&reference.path),

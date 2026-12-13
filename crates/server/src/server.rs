@@ -25,6 +25,7 @@ use lsp_types::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use zed_lite_lsp_exit::{OrError as _, OrNone as _};
 
 use crate::VERSION;
 use crate::console::{self, Elapsed};
@@ -80,10 +81,9 @@ impl State {
     }
 
     fn definition(&self, params: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
-        let (path, offset) = match self.offset(&params.text_document_position_params) {
-            None => return None,
-            Some(value) => value,
-        };
+        let (path, offset) = self
+            .offset(&params.text_document_position_params)
+            .or_none()?;
         let locations = self.locations(query::definition(&self.world, &path, offset));
         return Some(GotoDefinitionResponse::Array(locations));
     }
@@ -95,21 +95,12 @@ impl State {
             .into_iter()
             .filter_map(|loc| {
                 let entry = texts.entry(loc.path.clone()).or_insert_with(|| {
-                    let text = match self.world.text(&loc.path) {
-                        None => return None,
-                        Some(text) => text,
-                    };
+                    let text = self.world.text(&loc.path).or_none()?;
                     let index = LineIndex::new(&text, self.utf8);
                     return Some((text, index));
                 });
-                let (text, index) = match entry.as_ref() {
-                    None => return None,
-                    Some(value) => value,
-                };
-                let uri = match path_to_uri(&loc.path) {
-                    None => return None,
-                    Some(uri) => uri,
-                };
+                let (text, index) = entry.as_ref().or_none()?;
+                let uri = path_to_uri(&loc.path).or_none()?;
                 return Some(Location {
                     range: Range {
                         end: index.position(text, to_usize(loc.end)),
@@ -179,30 +170,17 @@ impl State {
 
     /// The file and the byte offset of a position.
     fn offset(&self, params: &TextDocumentPositionParams) -> Option<(PathBuf, usize)> {
-        let path = match uri_to_path(&params.text_document.uri) {
-            None => return None,
-            Some(path) => path,
-        };
-        let text = match self.world.text(&path) {
-            None => return None,
-            Some(text) => text,
-        };
-        let offset = match LineIndex::new(&text, self.utf8).offset(&text, params.position) {
-            None => return None,
-            Some(offset) => offset,
-        };
+        let path = uri_to_path(&params.text_document.uri).or_none()?;
+        let text = self.world.text(&path).or_none()?;
+        let offset = LineIndex::new(&text, self.utf8)
+            .offset(&text, params.position)
+            .or_none()?;
         return Some((path, offset));
     }
 
     fn prepare_rename(&self, params: &TextDocumentPositionParams) -> Option<Range> {
-        let (path, offset) = match self.offset(params) {
-            None => return None,
-            Some(value) => value,
-        };
-        let loc = match query::prepare_rename(&self.world, &path, offset) {
-            None => return None,
-            Some(loc) => loc,
-        };
+        let (path, offset) = self.offset(params).or_none()?;
+        let loc = query::prepare_rename(&self.world, &path, offset).or_none()?;
         return self
             .locations(vec![loc])
             .into_iter()
@@ -211,26 +189,17 @@ impl State {
     }
 
     fn references(&self, params: &ReferenceParams) -> Option<Vec<Location>> {
-        let (path, offset) = match self.offset(&params.text_document_position) {
-            None => return None,
-            Some(value) => value,
-        };
+        let (path, offset) = self.offset(&params.text_document_position).or_none()?;
         let include = params.context.include_declaration;
         return Some(self.locations(query::references(&self.world, &path, offset, include)));
     }
 
     fn rename(&self, params: &RenameParams) -> Result<Value, String> {
-        let (path, offset) = match self
+        let (path, offset) = self
             .offset(&params.text_document_position)
             .ok_or("the position is not in an indexed file")
-        {
-            Err(error) => return Err(error.into()),
-            Ok(value) => value,
-        };
-        let edits = match query::rename(&self.world, &path, offset, &params.new_name) {
-            Err(error) => return Err(error),
-            Ok(edits) => edits,
-        };
+            .or_error()?;
+        let edits = query::rename(&self.world, &path, offset, &params.new_name).or_error()?;
         // The map of a `WorkspaceEdit`, by the text of the `Uri`: a `Uri` is not a safe key.
         let mut changes: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
         // One call: `locations` reads each file once.
@@ -271,15 +240,9 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
 /// When the connection with the client fails, or when its first message is not valid.
 pub fn run() -> ServerResult {
     let (connection, io_threads) = Connection::stdio();
-    match serve(&connection) {
-        Err(error) => return Err(error),
-        Ok(()) => {}
-    }
+    serve(&connection).or_error()?;
     drop(connection);
-    match io_threads.join() {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    io_threads.join().or_error()?;
     return Ok(());
 }
 
@@ -289,14 +252,8 @@ pub fn run() -> ServerResult {
 ///
 /// When the connection with the client fails, or when its first message is not valid.
 pub fn serve(connection: &Connection) -> ServerResult {
-    let (id, params) = match connection.initialize_start() {
-        Err(error) => return Err(error.into()),
-        Ok(value) => value,
-    };
-    let params: InitializeParams = match serde_json::from_value(params) {
-        Err(error) => return Err(error.into()),
-        Ok(params) => params,
-    };
+    let (id, params) = connection.initialize_start().or_error()?;
+    let params: InitializeParams = serde_json::from_value(params).or_error()?;
     let utf8 = params
         .capabilities
         .general
@@ -314,10 +271,7 @@ pub fn serve(connection: &Connection) -> ServerResult {
         .and_then(|workspace| return workspace.did_change_watched_files.as_ref())
         .and_then(|watched| return watched.dynamic_registration)
         .unwrap_or(false);
-    match connection.initialize_finish(id, result) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    connection.initialize_finish(id, result).or_error()?;
     let mut state = State {
         utf8,
         world: World::default(),
@@ -337,29 +291,20 @@ pub fn serve(connection: &Connection) -> ServerResult {
         }
     }
     if watch {
-        match register_watcher(connection) {
-            Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+        register_watcher(connection).or_error()?;
     }
     for message in &connection.receiver {
         match message {
             Message::Notification(notification) => state.notify(notification),
             Message::Request(request) => {
-                let ended = match connection.handle_shutdown(&request) {
-                    Err(error) => return Err(error.into()),
-                    Ok(ended) => ended,
-                };
+                let ended = connection.handle_shutdown(&request).or_error()?;
                 if ended {
                     return Ok(());
                 }
-                match connection
+                connection
                     .sender
                     .send(Message::Response(state.answer(request)))
-                {
-                    Err(error) => return Err(error.into()),
-                    Ok(()) => {}
-                }
+                    .or_error()?;
             }
             Message::Response(_) => {}
         }
@@ -369,10 +314,7 @@ pub fn serve(connection: &Connection) -> ServerResult {
 
 /// The path of a file URI.
 pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
-    let text = match uri.as_str().strip_prefix("file://") {
-        None => return None,
-        Some(text) => text,
-    };
+    let text = uri.as_str().strip_prefix("file://").or_none()?;
     let mut decoded = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let Some((byte, tail)) = rest.split_first() {
@@ -458,10 +400,7 @@ fn register_watcher(connection: &Connection) -> ServerResult {
         })
         .to_vec();
     let options = DidChangeWatchedFilesRegistrationOptions { watchers };
-    let register_options = match serde_json::to_value(options) {
-        Err(error) => return Err(error.into()),
-        Ok(register_options) => register_options,
-    };
+    let register_options = serde_json::to_value(options).or_error()?;
     let params = RegistrationParams {
         registrations: vec![Registration {
             id: "zed-lite-lsp-watcher".to_owned(),
@@ -474,10 +413,10 @@ fn register_watcher(connection: &Connection) -> ServerResult {
         RegisterCapability::METHOD.to_owned(),
         params,
     );
-    match connection.sender.send(Message::Request(request)) {
-        Err(error) => return Err(error.into()),
-        Ok(()) => {}
-    }
+    connection
+        .sender
+        .send(Message::Request(request))
+        .or_error()?;
     return Ok(());
 }
 
