@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "zed-lite-lsp"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "crossbeam-channel",
  "ignore",

@@ -85,6 +85,26 @@ dependency the first time that a path names its crate, or that a request comes f
 files. It indexes only the library, and keeps no occurrences: Find References and Rename do not go
 into the dependencies.
 
+## Extension
+
+The extension, in `extension/`, gives Zed the command of the server. It takes the first one of:
+
+1. `lsp.zed-lite-lsp.binary.path` in the settings of Zed.
+2. `zed-lite-lsp` on the `PATH`.
+3. The server of the last GitHub release (`extension/src/download.rs`). The extension looks for a
+   new release at each start of the server, downloads it into its working folder, then removes the
+   old version. Without the network, it starts the version that it has.
+
+## Release
+
+Each commit of `main` is a release (`.github/workflows/release.yml`). The version comes from the
+Conventional Commits since the last tag. Only the tag holds it: a local build is `0.0.0`.
+
+The release has one file, `zed-lite-lsp-x86_64-unknown-linux-gnu.gz`: `mise run local:package`
+makes it, and `asset_name` of `download.rs` looks for this name. A new platform changes the two.
+
+The extension is not in the release: Zed builds a dev extension from its source folder.
+
 ## Tests
 
 The integration tests are one binary, in `crates/server/tests/integration`. `common.rs` has their

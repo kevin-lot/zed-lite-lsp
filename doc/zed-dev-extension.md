@@ -1,18 +1,9 @@
 # Install the Zed dev extension
 
-The extension only starts the `zed-lite-lsp` binary. Install the binary first, then the extension,
-then turn off rust-analyzer.
+The extension starts the server, `zed-lite-lsp`. Install the extension, then turn off
+rust-analyzer.
 
-## 1. Install the server
-
-```bash
-cargo install --locked --path crates/server
-```
-
-The binary goes to `~/.cargo/bin`. Make sure that this folder is on the `PATH` of Zed. If Zed
-starts from the desktop, the `PATH` of your login shell applies.
-
-## 2. Install the extension
+## 1. Install the extension
 
 Zed builds the extension to WebAssembly. It needs `rustup`: a Rust that mise installs alone is
 not sufficient for Zed.
@@ -24,7 +15,7 @@ not sufficient for Zed.
 Zed shows the extension "Lite LSP" with the tag "dev". If the build fails, run
 `zed: open log` and read the lines of the extension.
 
-## 3. Use the server for Rust
+## 2. Use the server for Rust
 
 Open the settings (`zed: open settings`) and add:
 
@@ -41,7 +32,22 @@ Open the settings (`zed: open settings`) and add:
 `!rust-analyzer` stops rust-analyzer for Rust. Without it, Zed starts the two servers, and the
 memory gain is lost.
 
-To use a binary that is not on the `PATH`, give its path:
+## 3. Choose the server
+
+On Linux x86-64, there is nothing to do: the extension downloads the server of the last release,
+and looks for a new release each time that the server starts.
+
+On another computer, or to use your own build, install the server:
+
+```bash
+cargo install --locked --path crates/server
+```
+
+The binary goes to `~/.cargo/bin`. Make sure that this folder is on the `PATH` of Zed. If Zed
+starts from the desktop, the `PATH` of your login shell applies. A server on the `PATH` comes
+before the download: the extension does not update it.
+
+To use a binary that is not on the `PATH`, give its path. It comes before the two others:
 
 ```json
 {
@@ -62,12 +68,16 @@ To use a binary that is not on the `PATH`, give its path:
 
 ## Update
 
-After a change to the server, run `cargo install` again, then run `editor: restart language
-server`. After a change to the extension, click **Rebuild** on the extension in
-`zed: extensions`.
+- The downloaded server: run `editor: restart language server`, or start Zed again.
+- Your own build: run `cargo install` again, then `editor: restart language server`.
+- The extension: get the last commit of this repository, then click **Rebuild** on the extension in
+  `zed: extensions`.
+
+To go from your own build to the downloaded server, run `cargo uninstall zed-lite-lsp` and remove
+`lsp.zed-lite-lsp.binary` from the settings.
 
 ## Remove
 
 1. Remove the `language_servers` setting.
 2. Uninstall the extension in `zed: extensions`.
-3. Run `cargo uninstall zed-lite-lsp`.
+3. If you installed the server yourself, run `cargo uninstall zed-lite-lsp`.

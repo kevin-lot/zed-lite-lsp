@@ -10,3 +10,9 @@ pub mod query;
 pub mod resolve;
 pub mod server;
 pub mod world;
+
+/// The version of the release. `mise-tasks/local/package` reads it from the git tag.
+pub const VERSION: &str = match option_env!("ZED_LITE_LSP_VERSION") {
+    None => env!("CARGO_PKG_VERSION"),
+    Some(version) => version,
+};

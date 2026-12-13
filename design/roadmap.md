@@ -10,4 +10,4 @@
 ## Later
 - Go to Implementation: the index already keeps the `impl` blocks.
 - Document symbols, from the declarations of the index.
-- Release the extension, with a download of the server binary from the extension.
+- Publish the extension in the list of Zed, so that Zed updates it too.

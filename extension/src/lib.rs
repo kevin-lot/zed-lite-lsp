@@ -1,8 +1,10 @@
-//! Starts the local `zed-lite-lsp` binary for the Rust files.
+//! Starts the `zed-lite-lsp` server for the Rust files.
+
+mod download;
 
 use zed_extension_api::{self as zed, LanguageServerId, Result, settings::LspSettings};
 
-/// The name of the server binary on the `PATH`.
+/// The name of the server binary on the `PATH`, and the start of its name in a release.
 const BINARY: &str = "zed-lite-lsp";
 
 struct LiteLsp;
@@ -23,13 +25,11 @@ impl zed::Extension for LiteLsp {
         let args = binary
             .and_then(|binary| return binary.arguments)
             .unwrap_or_default();
-        let command = match configured.or_else(|| return worktree.which(BINARY)) {
-            None => {
-                return Err(format!(
-                    "{BINARY} is not on the PATH: run `cargo install --path crates/server`"
-                ));
-            }
-            Some(command) => command,
+        // Then the `PATH`, for a server that a developer builds. Else the last release.
+        let local = configured.or_else(|| return worktree.which(BINARY));
+        let command = match local.map_or_else(|| return download::server(id), Ok) {
+            Err(error) => return Err(error),
+            Ok(command) => command,
         };
         return Ok(zed::Command {
             args,
