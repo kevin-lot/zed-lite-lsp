@@ -56,6 +56,24 @@ file alone.
 5. The resolver drops at the end of the request, with all the syntax trees. New code keeps no
    syntax tree after a request.
 
+## Errors
+
+The error types use `thiserror`. The code of the server uses no `anyhow`, no `Box<dyn Error>` and no
+`String` as an error.
+
+| Type | What it tells |
+|---|---|
+| `RenameError` (`query.rs`) | Why a rename is refused. |
+| `RequestError` (`server.rs`) | Why a request has no result. `code()` gives the code of the LSP answer. |
+| `ServeError` (`server.rs`) | Why the server stops. |
+
+- The message of a variant contains the message of its cause. Show an error with `{error}`, not with
+  its chain of sources: the cause would show two times.
+- `#[from]` is only for an error type of this project. For the others, write `.map_err(…)`: the
+  line tells what failed.
+- The extension keeps `String`: `zed_extension_api::Result` asks for it. The helpers of the tests
+  also keep it.
+
 ## Index
 
 For each file of a root, the index keeps the declarations, the `use` items, the `impl` blocks and

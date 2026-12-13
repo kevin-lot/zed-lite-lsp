@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use zed_lite_lsp::query;
+use zed_lite_lsp::query::{self, RenameError};
 
 use crate::common::{Fixture, text_of};
 
@@ -216,7 +216,7 @@ fn rename_past_the_budget_is_refused() {
     let reference = fixture.case.reference.as_ref().unwrap();
     let path = fixture.path(&reference.path);
     let result = query::rename(&fixture.world, &path, reference.offset, "follow");
-    result.unwrap_err();
+    assert_eq!(result, Err(RenameError::TooManyUsages));
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn rename_refuses_a_keyword() {
             reference.offset,
             keyword,
         );
-        assert!(result.is_err(), "{keyword} was accepted");
+        assert_eq!(result, Err(RenameError::NotIdentifier(keyword.to_owned())));
     }
 }
 
@@ -244,5 +244,5 @@ fn rename_refuses_a_name_that_is_not_an_identifier() {
         reference.offset,
         "a-b",
     );
-    result.unwrap_err();
+    assert_eq!(result, Err(RenameError::NotIdentifier("a-b".to_owned())));
 }

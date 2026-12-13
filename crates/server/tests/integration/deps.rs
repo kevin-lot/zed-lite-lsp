@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use zed_lite_lsp::query;
+use zed_lite_lsp::query::{self, RenameError};
 
 use crate::common::Project;
 
@@ -211,7 +211,8 @@ fn an_open_file_of_a_dependency_makes_no_root_and_cannot_be_renamed() {
     );
     let text = fs::read_to_string(&lib).unwrap();
     let offset = text.find("Api").unwrap();
-    query::rename(&project.world, &lib, offset, "Other").unwrap_err();
+    let refused = query::rename(&project.world, &lib, offset, "Other");
+    assert_eq!(refused, Err(RenameError::NotRenamable));
 }
 
 fn registry_package(name: &str, version: &str) -> String {

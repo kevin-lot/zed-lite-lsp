@@ -1,13 +1,14 @@
 //! The LSP loop over stdio. One thread handles the messages in order.
 
 use std::collections::{BTreeMap, HashMap};
-use std::error::Error;
 use std::fmt::Write as _;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::{self, FromStr as _};
 use std::time::Instant;
 
-use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
+use crossbeam_channel::SendError;
+use lsp_server::{Connection, Message, Notification, ProtocolError, Request, RequestId, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument, DidOpenTextDocument,
     Notification as NotificationKind,
@@ -31,15 +32,59 @@ use crate::VERSION;
 use crate::console::{self, Elapsed};
 use crate::line_index::LineIndex;
 use crate::offset::to_usize;
-use crate::query::{self, Loc};
+use crate::query::{self, Loc, RenameError};
 use crate::world::World;
 
 // `ErrorCode` of `lsp_server` converts to a number only with `as`.
+const INTERNAL_ERROR: i32 = -32603;
 const INVALID_PARAMS: i32 = -32602;
 const METHOD_NOT_FOUND: i32 = -32601;
 const REQUEST_FAILED: i32 = -32803;
 
-type ServerResult = Result<(), Box<dyn Error + Send + Sync>>;
+/// Why the server stops.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("the start of the connection with the client failed: {0}")]
+    Initialize(#[source] ProtocolError),
+    #[error("the first message of the client is not valid: {0}")]
+    InitializeParams(#[source] serde_json::Error),
+    /// The error holds the message: the box keeps the `Result` small.
+    #[error("cannot send a message to the client: {0}")]
+    Send(#[source] Box<SendError<Message>>),
+    #[error("the end of the connection with the client failed: {0}")]
+    Shutdown(#[source] ProtocolError),
+    #[error("cannot read or write stdio: {0}")]
+    Stdio(#[source] io::Error),
+    #[error("cannot write the options of the file watcher: {0}")]
+    WatcherOptions(#[source] serde_json::Error),
+}
+
+/// Why a request has no result: the client gets the code and the message.
+#[derive(Debug, thiserror::Error)]
+enum RequestError {
+    #[error("the parameters are not valid: {0}")]
+    InvalidParams(#[source] serde_json::Error),
+    #[error("the position is not in an indexed file")]
+    NoPosition,
+    #[error(transparent)]
+    Rename(#[from] RenameError),
+    #[error("cannot write the result: {0}")]
+    Serialize(#[source] serde_json::Error),
+    #[error("unknown method {0}")]
+    UnknownMethod(String),
+}
+
+impl RequestError {
+    /// The code of the protocol.
+    const fn code(&self) -> i32 {
+        match self {
+            Self::InvalidParams(_) => return INVALID_PARAMS,
+            Self::NoPosition | Self::Rename(_) => return REQUEST_FAILED,
+            Self::Serialize(_) => return INTERNAL_ERROR,
+            Self::UnknownMethod(_) => return METHOD_NOT_FOUND,
+        }
+    }
+}
 
 /// The state of the server between two messages.
 struct State {
@@ -51,31 +96,8 @@ struct State {
 impl State {
     fn answer(&self, request: Request) -> Response {
         let id = request.id.clone();
-        let result = match request.method.as_str() {
-            GotoDefinition::METHOD => params(request)
-                .map(|asked| return self.definition(&asked))
-                .and_then(to_json),
-            PrepareRenameRequest::METHOD => params(request)
-                .map(|asked| return self.prepare_rename(&asked))
-                .and_then(to_json),
-            References::METHOD => params(request)
-                .map(|asked| return self.references(&asked))
-                .and_then(to_json),
-            Rename::METHOD => match params(request).map(|asked| return self.rename(&asked)) {
-                Ok(Ok(edit)) => Ok(edit),
-                Ok(Err(message)) => return error(id, REQUEST_FAILED, message),
-                Err(message) => Err(message),
-            },
-            _ => {
-                return error(
-                    id,
-                    METHOD_NOT_FOUND,
-                    format!("unknown method {}", request.method),
-                );
-            }
-        };
-        match result {
-            Err(message) => return error(id, INVALID_PARAMS, message),
+        match self.handle(request) {
+            Err(error) => return Response::new_err(id, error.code(), error.to_string()),
             Ok(value) => return Response::new_ok(id, value),
         }
     }
@@ -86,6 +108,20 @@ impl State {
             .or_none()?;
         let locations = self.locations(query::definition(&self.world, &path, offset));
         return Some(GotoDefinitionResponse::Array(locations));
+    }
+
+    fn handle(&self, request: Request) -> Result<Value, RequestError> {
+        match request.method.as_str() {
+            GotoDefinition::METHOD => {
+                return to_json(self.definition(&params(request).or_error()?));
+            }
+            PrepareRenameRequest::METHOD => {
+                return to_json(self.prepare_rename(&params(request).or_error()?));
+            }
+            References::METHOD => return to_json(self.references(&params(request).or_error()?)),
+            Rename::METHOD => return self.rename(&params(request).or_error()?),
+            _ => return Err(RequestError::UnknownMethod(request.method)),
+        }
     }
 
     /// Converts byte ranges to LSP locations. Each file is read once.
@@ -194,10 +230,10 @@ impl State {
         return Some(self.locations(query::references(&self.world, &path, offset, include)));
     }
 
-    fn rename(&self, params: &RenameParams) -> Result<Value, String> {
+    fn rename(&self, params: &RenameParams) -> Result<Value, RequestError> {
         let (path, offset) = self
             .offset(&params.text_document_position)
-            .ok_or("the position is not in an indexed file")
+            .ok_or(RequestError::NoPosition)
             .or_error()?;
         let edits = query::rename(&self.world, &path, offset, &params.new_name).or_error()?;
         // The map of a `WorkspaceEdit`, by the text of the `Uri`: a `Uri` is not a safe key.
@@ -238,11 +274,11 @@ pub fn path_to_uri(path: &Path) -> Option<Uri> {
 /// # Errors
 ///
 /// When the connection with the client fails, or when its first message is not valid.
-pub fn run() -> ServerResult {
+pub fn run() -> Result<(), ServeError> {
     let (connection, io_threads) = Connection::stdio();
     serve(&connection).or_error()?;
     drop(connection);
-    io_threads.join().or_error()?;
+    io_threads.join().map_err(ServeError::Stdio).or_error()?;
     return Ok(());
 }
 
@@ -251,9 +287,14 @@ pub fn run() -> ServerResult {
 /// # Errors
 ///
 /// When the connection with the client fails, or when its first message is not valid.
-pub fn serve(connection: &Connection) -> ServerResult {
-    let (id, params) = connection.initialize_start().or_error()?;
-    let params: InitializeParams = serde_json::from_value(params).or_error()?;
+pub fn serve(connection: &Connection) -> Result<(), ServeError> {
+    let (id, params) = connection
+        .initialize_start()
+        .map_err(ServeError::Initialize)
+        .or_error()?;
+    let params: InitializeParams = serde_json::from_value(params)
+        .map_err(ServeError::InitializeParams)
+        .or_error()?;
     let utf8 = params
         .capabilities
         .general
@@ -271,7 +312,10 @@ pub fn serve(connection: &Connection) -> ServerResult {
         .and_then(|workspace| return workspace.did_change_watched_files.as_ref())
         .and_then(|watched| return watched.dynamic_registration)
         .unwrap_or(false);
-    connection.initialize_finish(id, result).or_error()?;
+    connection
+        .initialize_finish(id, result)
+        .map_err(ServeError::Initialize)
+        .or_error()?;
     let mut state = State {
         utf8,
         world: World::default(),
@@ -297,14 +341,14 @@ pub fn serve(connection: &Connection) -> ServerResult {
         match message {
             Message::Notification(notification) => state.notify(notification),
             Message::Request(request) => {
-                let ended = connection.handle_shutdown(&request).or_error()?;
+                let ended = connection
+                    .handle_shutdown(&request)
+                    .map_err(ServeError::Shutdown)
+                    .or_error()?;
                 if ended {
                     return Ok(());
                 }
-                connection
-                    .sender
-                    .send(Message::Response(state.answer(request)))
-                    .or_error()?;
+                send(connection, Message::Response(state.answer(request))).or_error()?;
             }
             Message::Response(_) => {}
         }
@@ -350,10 +394,6 @@ const fn encoding(utf8: bool) -> PositionEncodingKind {
     return PositionEncodingKind::UTF16;
 }
 
-fn error(id: RequestId, code: i32, message: String) -> Response {
-    return Response::new_err(id, code, message);
-}
-
 /// The byte of two hexadecimal digits.
 fn hex_byte(digits: &[u8]) -> Option<u8> {
     // `from_str_radix` also accepts a sign.
@@ -367,11 +407,11 @@ fn hex_byte(digits: &[u8]) -> Option<u8> {
     return u8::from_str_radix(text, 16).ok();
 }
 
-fn params<T>(request: Request) -> Result<T, String>
+fn params<T>(request: Request) -> Result<T, RequestError>
 where
     T: DeserializeOwned,
 {
-    return serde_json::from_value(request.params).map_err(|err| return err.to_string());
+    return serde_json::from_value(request.params).map_err(RequestError::InvalidParams);
 }
 
 /// The parameters of a notification. The protocol has no answer to a notification: the reason why
@@ -390,7 +430,7 @@ where
 }
 
 /// Asks the client to tell the server about the Rust and Cargo files that change on disk.
-fn register_watcher(connection: &Connection) -> ServerResult {
+fn register_watcher(connection: &Connection) -> Result<(), ServeError> {
     let watchers = ["**/*.rs", "**/Cargo.lock", "**/Cargo.toml"]
         .map(|glob| {
             return FileSystemWatcher {
@@ -400,7 +440,9 @@ fn register_watcher(connection: &Connection) -> ServerResult {
         })
         .to_vec();
     let options = DidChangeWatchedFilesRegistrationOptions { watchers };
-    let register_options = serde_json::to_value(options).or_error()?;
+    let register_options = serde_json::to_value(options)
+        .map_err(ServeError::WatcherOptions)
+        .or_error()?;
     let params = RegistrationParams {
         registrations: vec![Registration {
             id: "zed-lite-lsp-watcher".to_owned(),
@@ -413,23 +455,34 @@ fn register_watcher(connection: &Connection) -> ServerResult {
         RegisterCapability::METHOD.to_owned(),
         params,
     );
-    connection
-        .sender
-        .send(Message::Request(request))
-        .or_error()?;
-    return Ok(());
+    return send(connection, Message::Request(request));
 }
 
-fn to_json<T>(value: T) -> Result<Value, String>
+fn send(connection: &Connection, message: Message) -> Result<(), ServeError> {
+    return connection
+        .sender
+        .send(message)
+        .map_err(|error| return ServeError::Send(Box::new(error)));
+}
+
+fn to_json<T>(value: T) -> Result<Value, RequestError>
 where
     T: Serialize,
 {
-    return serde_json::to_value(value).map_err(|err| return err.to_string());
+    return serde_json::to_value(value).map_err(RequestError::Serialize);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_leaves_at_the_start_is_an_error_of_the_start() {
+        let (server_side, client) = Connection::memory();
+        drop(client);
+        let error = serve(&server_side).unwrap_err();
+        assert!(matches!(error, ServeError::Initialize(_)), "{error}");
+    }
 
     #[test]
     fn an_invalid_notification_has_no_parameters() {
@@ -459,6 +512,9 @@ mod tests {
             "textDocument": { "uri": "file:///missing.rs" },
         });
         assert_eq!(code(Rename::METHOD, rename), -32_803_i32);
+        // A JSON object has only strings as keys.
+        let refused = to_json(BTreeMap::from([((1_u8, 2_u8), 3_u8)])).unwrap_err();
+        assert_eq!(refused.code(), -32_603_i32);
     }
 
     #[test]
