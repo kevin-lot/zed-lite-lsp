@@ -26,6 +26,23 @@ pub struct Loc {
     pub start: u32,
 }
 
+/// Why a rename is refused.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RenameError {
+    #[error("no name at the cursor")]
+    NoName,
+    #[error("`{0}` is not a Rust identifier")]
+    NotIdentifier(String),
+    #[error("the file is not indexed")]
+    NotIndexed,
+    #[error("this name cannot be renamed: it is outside the project, or a module file")]
+    NotRenamable,
+    #[error("the file is not in a root")]
+    OutsideRoot,
+    #[error("this name has too many usages: the rename would not be complete")]
+    TooManyUsages,
+}
+
 /// The targets of the name at an offset.
 pub fn definition(world: &World, path: &Path, offset: usize) -> Vec<Loc> {
     let (root, src) = match world.locate(path) {
@@ -128,31 +145,29 @@ pub fn rename(
     path: &Path,
     offset: usize,
     new_name: &str,
-) -> Result<BTreeMap<PathBuf, Vec<Loc>>, String> {
+) -> Result<BTreeMap<PathBuf, Vec<Loc>>, RenameError> {
     if !is_identifier(new_name) {
-        return Err(format!("`{new_name}` is not a Rust identifier"));
+        return Err(RenameError::NotIdentifier(new_name.to_owned()));
     }
     let (root, src) = world
         .locate(path)
-        .ok_or("the file is not in a root")
+        .ok_or(RenameError::OutsideRoot)
         .or_error()?;
     let resolver = Resolver::new(world, root);
     let ctx = resolver
         .ctx_of_path(src, path)
-        .ok_or("the file is not indexed")
+        .ok_or(RenameError::NotIndexed)
         .or_error()?;
     let node = resolve::ident_at(&ctx.parsed, offset)
-        .ok_or("no name at the cursor")
+        .ok_or(RenameError::NoName)
         .or_error()?;
     let targets = resolver.resolve_node(&ctx, node);
     if !renamable(&resolver, &targets) {
-        return Err(
-            "this name cannot be renamed: it is outside the project, or a module file".to_owned(),
-        );
+        return Err(RenameError::NotRenamable);
     }
     let found = usages(&resolver, &targets, true);
     if resolver.exhausted() {
-        return Err("this name has too many usages: the rename would not be complete".to_owned());
+        return Err(RenameError::TooManyUsages);
     }
     let mut edits: BTreeMap<PathBuf, Vec<Loc>> = BTreeMap::new();
     for loc in found {
