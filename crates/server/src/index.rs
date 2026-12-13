@@ -49,7 +49,8 @@ pub struct Decl {
     /// The end of the name, in bytes.
     pub end: u32,
     pub file: FileId,
-    /// True for an item in a block, and for its members: only this block can name it.
+    /// True for an item in a block, and for its members. `Resolver::is_confined` tells if the
+    /// block is the only place that can name it.
     pub in_block: bool,
     pub kind: Kind,
     pub module: ModId,

@@ -101,6 +101,8 @@ impl Res {
 
 pub struct Resolver<'world> {
     cache: RefCell<HashMap<(Src, FileId), Rc<Parsed>>>,
+    /// The results of `is_confined` for the items of the `impl` and `trait` blocks.
+    confined: RefCell<HashMap<Def, bool>>,
     depth: Cell<u32>,
     /// The results of the module lookups of the request. `None` while one is in progress.
     lookups: RefCell<Lookups>,
@@ -197,16 +199,28 @@ impl<'world> Resolver<'world> {
         if decl.owner.is_none() || matches!(decl.kind, Kind::Field | Kind::Variant) {
             return true;
         }
+        let key = Def {
+            end: decl.end,
+            file: decl.file,
+            src,
+            start: decl.start,
+        };
+        match self.confined.borrow().get(&key) {
+            None => {}
+            Some(known) => return *known,
+        }
         let ctx = match self.ctx(src, decl.file) {
             None => return false,
             Some(ctx) => ctx,
         };
         let owner = name_node(&ctx, decl.start, decl.end)
             .and_then(|name| return self.self_item(&ctx, name));
-        return match owner {
+        let confined = match owner {
             None | Some(Res::Local(_) | Res::Module(..)) => false,
             Some(Res::Item(_, owner)) => owner.in_block,
         };
+        self.confined.borrow_mut().insert(key, confined);
+        return confined;
     }
 
     /// The child module that a `mod name;` item declares.
@@ -238,6 +252,7 @@ impl<'world> Resolver<'world> {
     pub fn new(world: &'world World, root: u32) -> Self {
         return Resolver {
             cache: RefCell::new(HashMap::new()),
+            confined: RefCell::new(HashMap::new()),
             depth: Cell::new(0),
             lookups: RefCell::new(HashMap::new()),
             steps: Cell::new(0),

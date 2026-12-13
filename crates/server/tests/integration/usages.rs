@@ -152,6 +152,26 @@ fn rename_of_a_method_in_a_function_reads_only_its_file() {
     );
 }
 
+/// Each usage sees all the mocks: their visibility must be computed once.
+#[test]
+fn rename_of_a_method_with_many_mocks_stays_in_the_budget() {
+    let mut code = "struct S; impl S { fn ca<ref>ll(&self) {} }\n".to_owned();
+    for number in 0..450_u32 {
+        writeln!(
+            code,
+            "fn mock{number}() {{ struct M; impl M {{ fn call(&self) {{}} }} }}"
+        )
+        .unwrap();
+    }
+    for number in 0..500_u32 {
+        writeln!(code, "fn f{number}() {{ let h = |x| x.call(); }}").unwrap();
+    }
+    let files = Fixture::new(&code).renamed("run");
+    let text = text_of(&files, "src/lib.rs");
+    assert_eq!(text.matches("x.run()").count(), 500);
+    assert_eq!(text.matches("fn call").count(), 450);
+}
+
 #[test]
 fn rename_of_a_trait_method_renames_the_implementation_in_a_function() {
     let fixture = Fixture::new(
