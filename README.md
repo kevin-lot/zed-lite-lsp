@@ -8,7 +8,7 @@ A light language server for Rust, made for [Zed](https://zed.dev). It gives thre
 
 It uses much less memory than rust-analyzer. It does not compile the code: it parses the files
 with tree-sitter and resolves the names by scope and module path. The results are good for most
-code, but not exact. [design/limits.md](design/limits.md) lists what it does not do.
+code, but not exact. The docs, in [doc/DOC.md](doc/DOC.md), list what it does not do.
 
 It is a prototype. The resolver is a port of the Rust support of Lite (an IntelliJ plugin).
 

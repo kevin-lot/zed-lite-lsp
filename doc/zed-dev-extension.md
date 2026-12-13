@@ -1,6 +1,7 @@
 # Install the Zed dev extension
 
-The extension only starts the `zed-lite-lsp` binary. Install the binary first.
+The extension only starts the `zed-lite-lsp` binary. Install the binary first, then the extension,
+then turn off rust-analyzer.
 
 ## 1. Install the server
 
@@ -56,8 +57,8 @@ To use a binary that is not on the `PATH`, give its path:
 
 1. Open a Rust project in Zed.
 2. Put the cursor on a name and press `F12` (Go to Definition).
-3. Run `zed: open log`. The server writes a line for each root that it indexes:
-   `zed-lite-lsp: indexed <folder> in <time>`.
+3. Run `zed: open log`. The server writes a line for each folder of the project that it
+   indexes: `zed-lite-lsp: indexed <folder> in <time>`.
 
 ## Update
 
