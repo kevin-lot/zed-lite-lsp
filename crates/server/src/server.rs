@@ -44,15 +44,17 @@ const REQUEST_FAILED: i32 = -32803;
 /// Why the server stops.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
+    #[error("the start of the connection with the client failed: {0}")]
+    Initialize(#[source] ProtocolError),
     #[error("the first message of the client is not valid: {0}")]
     InitializeParams(#[source] serde_json::Error),
-    #[error("cannot join the threads of stdio: {0}")]
-    JoinThreads(#[source] io::Error),
-    #[error("the client does not follow the protocol: {0}")]
-    Protocol(#[source] ProtocolError),
     /// The error holds the message: the box keeps the `Result` small.
     #[error("cannot send a message to the client: {0}")]
     Send(#[source] Box<SendError<Message>>),
+    #[error("the end of the connection with the client failed: {0}")]
+    Shutdown(#[source] ProtocolError),
+    #[error("cannot read or write stdio: {0}")]
+    Stdio(#[source] io::Error),
     #[error("cannot write the options of the file watcher: {0}")]
     WatcherOptions(#[source] serde_json::Error),
 }
@@ -276,10 +278,7 @@ pub fn run() -> Result<(), ServeError> {
     let (connection, io_threads) = Connection::stdio();
     serve(&connection).or_error()?;
     drop(connection);
-    io_threads
-        .join()
-        .map_err(ServeError::JoinThreads)
-        .or_error()?;
+    io_threads.join().map_err(ServeError::Stdio).or_error()?;
     return Ok(());
 }
 
@@ -291,7 +290,7 @@ pub fn run() -> Result<(), ServeError> {
 pub fn serve(connection: &Connection) -> Result<(), ServeError> {
     let (id, params) = connection
         .initialize_start()
-        .map_err(ServeError::Protocol)
+        .map_err(ServeError::Initialize)
         .or_error()?;
     let params: InitializeParams = serde_json::from_value(params)
         .map_err(ServeError::InitializeParams)
@@ -315,7 +314,7 @@ pub fn serve(connection: &Connection) -> Result<(), ServeError> {
         .unwrap_or(false);
     connection
         .initialize_finish(id, result)
-        .map_err(ServeError::Protocol)
+        .map_err(ServeError::Initialize)
         .or_error()?;
     let mut state = State {
         utf8,
@@ -344,7 +343,7 @@ pub fn serve(connection: &Connection) -> Result<(), ServeError> {
             Message::Request(request) => {
                 let ended = connection
                     .handle_shutdown(&request)
-                    .map_err(ServeError::Protocol)
+                    .map_err(ServeError::Shutdown)
                     .or_error()?;
                 if ended {
                     return Ok(());
@@ -476,6 +475,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_that_leaves_at_the_start_is_an_error_of_the_start() {
+        let (server_side, client) = Connection::memory();
+        drop(client);
+        let error = serve(&server_side).unwrap_err();
+        assert!(matches!(error, ServeError::Initialize(_)), "{error}");
+    }
 
     #[test]
     fn an_invalid_notification_has_no_parameters() {

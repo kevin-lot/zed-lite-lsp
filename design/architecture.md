@@ -58,7 +58,8 @@ file alone.
 
 ## Errors
 
-The error types use `thiserror`. No code uses `anyhow`, `Box<dyn Error>` or a `String` as an error.
+The error types use `thiserror`. The code of the server uses no `anyhow`, no `Box<dyn Error>` and no
+`String` as an error.
 
 | Type | What it tells |
 |---|---|
