@@ -126,6 +126,29 @@ fn rename_local_keeps_other_bindings() {
 }
 
 #[test]
+fn rename_of_a_field_in_a_function_leaves_the_other_functions_alone() {
+    let other = "fn g() { struct S { val: u8 } let s = S { val: 1 }; s.val; }";
+    let fixture = Fixture::new(&format!(
+        "fn f() {{ struct S {{ va<ref>l: u8 }} let s = S {{ val: 1 }}; s.val; }} {other}"
+    ));
+    assert_eq!(
+        text_of(&fixture.renamed("value"), "src/lib.rs"),
+        format!("fn f() {{ struct S {{ value: u8 }} let s = S {{ value: 1 }}; s.value; }} {other}")
+    );
+}
+
+#[test]
+fn rename_of_a_trait_method_renames_the_implementation_in_a_function() {
+    let fixture = Fixture::new(
+        "trait Tr { fn r<ref>un(&self); } fn f() { struct S; impl Tr for S { fn run(&self) {} } S.run(); }",
+    );
+    assert_eq!(
+        text_of(&fixture.renamed("start"), "src/lib.rs"),
+        "trait Tr { fn start(&self); } fn f() { struct S; impl Tr for S { fn start(&self) {} } S.start(); }"
+    );
+}
+
+#[test]
 fn rename_of_an_associated_const_from_its_implementation() {
     let fixture = Fixture::new(
         "trait Tr { const N: u8; }\nstruct S;\nimpl Tr for S { const <ref>N: u8 = 1; }\nfn f() { S::N; }",

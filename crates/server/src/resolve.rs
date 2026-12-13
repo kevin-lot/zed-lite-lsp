@@ -364,6 +364,7 @@ impl<'world> Resolver<'world> {
             .iter()
             .filter(|decl| {
                 return kinds.contains(&decl.kind)
+                    && is_visible(ctx, node, decl)
                     && package_of(decl.module).as_ref() == Some(&package);
             })
             .map(|decl| return Res::Item(ctx.src, *decl))
@@ -622,13 +623,17 @@ impl<'world> Resolver<'world> {
             None => return Vec::new(),
             Some(index) => index,
         };
+        let ctx = match self.ctx(src, decl.file) {
+            None => return Vec::new(),
+            Some(ctx) => ctx,
+        };
         return index
             .decls_named(name)
             .iter()
             .filter(|field| {
                 return field.kind == Kind::Field
                     && field.owner == Some(decl.name)
-                    && field.file == decl.file;
+                    && is_member(&ctx, &decl, field);
             })
             .map(|field| return Res::Item(src, *field))
             .collect();
@@ -1011,7 +1016,9 @@ impl<'world> Resolver<'world> {
         let mut found: Vec<Res> = index
             .decls_named(name)
             .iter()
-            .filter(|decl| return decl.kind.is_item() && decl.module == module)
+            .filter(|decl| {
+                return decl.kind.is_item() && !decl.in_block && decl.module == module;
+            })
             .map(|decl| {
                 let child = (decl.kind == Kind::Mod)
                     .then(|| return child_module(&index, module, name))
@@ -1769,10 +1776,14 @@ impl<'world> Resolver<'world> {
                     None => return None,
                     Some(owner) => index.text(owner),
                 };
+                let ctx = match self.ctx(src, decl.file) {
+                    None => return None,
+                    Some(ctx) => ctx,
+                };
                 return index
                     .decls_named(owner)
                     .iter()
-                    .find(|item| return item.kind == Kind::Enum && item.file == decl.file)
+                    .find(|item| return item.kind == Kind::Enum && is_member(&ctx, item, &decl))
                     .map(|item| {
                         return Ty::Adt(Adt {
                             args: Vec::new(),
@@ -1896,13 +1907,17 @@ impl<'world> Resolver<'world> {
             None => return Vec::new(),
             Some(index) => index,
         };
+        let ctx = match self.ctx(src, decl.file) {
+            None => return Vec::new(),
+            Some(ctx) => ctx,
+        };
         return index
             .decls_named(name)
             .iter()
             .filter(|variant| {
                 return variant.kind == Kind::Variant
                     && variant.owner == Some(decl.name)
-                    && variant.file == decl.file;
+                    && is_member(&ctx, &decl, variant);
             })
             .map(|variant| return Res::Item(src, *variant))
             .collect();
@@ -2132,6 +2147,31 @@ fn is_binding(ctx: &Ctx, node: Node<'_>) -> bool {
         current = parent.parent();
     }
     return false;
+}
+
+/// True when a declaration is in the text of an item: two blocks can have the same names.
+fn is_member(ctx: &Ctx, item: &Decl, member: &Decl) -> bool {
+    return member.file == item.file
+        && declaration_node(ctx, item)
+            .is_some_and(|node| return node.byte_range().contains(&to_usize(member.start)));
+}
+
+/// False for an item in a block of another function: no value of its type gets out.
+fn is_visible(ctx: &Ctx, node: Node<'_>, decl: &Decl) -> bool {
+    if !decl.in_block {
+        return true;
+    }
+    let mut outermost = None;
+    let mut current = node.parent();
+    while let Some(scope) = current {
+        if matches!(scope.kind(), "const_item" | "function_item" | "static_item") {
+            outermost = Some(scope);
+        }
+        current = scope.parent();
+    }
+    return decl.file == ctx.file
+        && outermost
+            .is_some_and(|scope| return scope.byte_range().contains(&to_usize(decl.start)));
 }
 
 fn item_name<'ctx>(ctx: &'ctx Ctx, item: Node<'_>) -> Option<&'ctx str> {

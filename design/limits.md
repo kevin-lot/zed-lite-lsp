@@ -8,7 +8,8 @@ not exact.
 | Case | Why |
 |---|---|
 | `std`, `core` and `alloc` | Their sources are not in the Cargo registry, and they are large. Go to Definition on `std::…` gives nothing. |
-| Items in a function body (`fn f() { struct S; }`) | The index does not go into the function bodies. In its function, the name of the item still resolves, by scope, but not its fields and its methods. |
+| Items in a function body of a dependency (`fn f() { struct S; }`) | The index of a dependency does not go into the blocks. In its function, the name of the item still resolves, by scope, but not its fields and its methods. |
+| `mod`, `use` and `macro_rules!` in a function body | They are not in the index. A `use` of a name still applies in its block. A glob (`use a::*`), an inline module and a macro do not. |
 | Files that git ignores, and `target/` | The index uses the rules of `.gitignore`. |
 | Dependencies from git or from a path outside the root | Only the Cargo registry is read. |
 | The version of a crate that a dependency uses | When `Cargo.lock` has two versions of a crate, one version applies to all the root: the version that a package of the root uses, else the highest. |
