@@ -8,7 +8,7 @@ not exact.
 | Case | Why |
 |---|---|
 | `std`, `core` and `alloc` | Their sources are not in the Cargo registry, and they are large. Go to Definition on `std::…` gives nothing. |
-| Items in a function body (`fn f() { struct S; }`) | Only for dependencies. In a root they are indexed. |
+| Items in a function body (`fn f() { struct S; }`) | The index does not go into the function bodies. In its function, the name of the item still resolves, by scope, but not its fields and its methods. |
 | Files that git ignores, and `target/` | The index uses the rules of `.gitignore`. |
 | Dependencies from git or from a path outside the root | Only the Cargo registry is read. |
 | The version of a crate that a dependency uses | When `Cargo.lock` has two versions of a crate, one version applies to all the root: the version that a package of the root uses, else the highest. |
@@ -18,7 +18,7 @@ not exact.
 | Case | What the server does |
 |---|---|
 | `macro_rules!` called at item level with a body (`cfg_x! { … }`) | It indexes the items of the body. |
-| `macro_rules!` called without arguments (`crate_root!();`) | It indexes the items of the first rule. It does this again after each change to a file of the root. The macro text comes from the open document, else from the disk. |
+| `macro_rules!` called without arguments (`crate_root!();`) | It indexes the items of the first rule. The macro text comes from the open document, else from the disk. [Index](architecture.md#index) tells when it expands the macro again. |
 | Other `macro_rules!` | No expansion. A name in the arguments resolves by name in the same package. |
 | `bitflags!` and similar | It finds `struct Name`, `enum Name`, `fn name` … at the top of the body. |
 | Procedural macros and `derive` | No expansion. A `derive` of a known trait gives the trait methods. |
@@ -39,6 +39,7 @@ not exact.
 | Go to Definition, Find References, Rename | Yes. |
 | Rename of a file module (`mod x;`) | Refused: the server does not move files. |
 | Rename in a dependency | Refused. |
+| A request in a file of a dependency that has changes in the editor | No result: the index of a dependency comes from the disk. |
 | Rename to a keyword (`type`, `fn`, `gen` …) | Refused. Raw identifiers (`r#type`) are not supported. |
 | Go to Implementation, hover, completion, diagnostics | No. |
 
@@ -46,6 +47,6 @@ not exact.
 
 | Case | Cost |
 |---|---|
-| The first request that names a large dependency | Up to 2 s, once, to index it (`gtk4`: 1.8 s). |
-| Find References of a very common name (`new`) | About 0.5 s: each occurrence of the name is resolved. |
-| A request in a crate with cycles of globs | Limited by a budget of 200 000 resolution steps. Past the budget, Go to Definition and Find References give fewer results, and a rename is refused. |
+| The first request that names a large dependency | The time to index it, once. The [results](memory-measurement.md#results) give the time for `gtk4`. |
+| Find References of a very common name (`new`) | Each occurrence of the name is resolved. The [results](memory-measurement.md#results) give the time. |
+| A request in a crate with cycles of globs | Limited by the [step budget](architecture.md#a-request). Past the budget, Go to Definition and Find References give fewer results, and a rename is refused. |

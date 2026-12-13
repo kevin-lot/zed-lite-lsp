@@ -87,4 +87,4 @@ Measured: 344 MB and 15 s for the 310 dependencies of `lokal-drive`. The code us
 - New code does not add a dependency to tokio or to a compiler crate (`rustc_*`, `ra_ap_*`).
 - A new resolution case comes with a `.case` test in `crates/server/tests/data/resolve/`.
 - The memory is measured again after a change to the index:
-  [doc/memory-measurement.md](../../doc/memory-measurement.md).
+  [memory-measurement.md](../memory-measurement.md).

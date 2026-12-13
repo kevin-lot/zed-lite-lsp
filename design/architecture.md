@@ -1,5 +1,15 @@
 # Architecture
 
+How the server is built, and the rules for new code.
+
+## Process
+
+Zed starts one server for each window. The server speaks LSP over stdio, with `lsp-server` and
+`lsp-types`. It handles the messages in order, on one thread. Only the transport of `lsp-server`
+and the build of an index use other threads.
+
+New code does not add a dependency to tokio or to a compiler crate (`rustc_*`, `ra_ap_*`).
+
 ## Modules
 
 All the code is in `crates/server/src`.
@@ -18,48 +28,72 @@ All the code is in `crates/server/src`.
 | `offset.rs` | The conversion between `usize` and the `u32` offsets and ids of the index. |
 | `console.rs` | The output on the terminal. |
 
+## Roots
+
+Each workspace folder is a root, with its own index. The names of one root never resolve to the
+items of another root.
+
+When the editor opens a file outside all the roots and dependencies, `World::ensure_root` makes a
+new root: the nearest folder with `.git`, else the outermost folder with `Cargo.toml`, else the
+file alone.
+
 ## A request
 
 1. `server.rs` converts the URI and the position to a path and a byte offset.
 2. `World::locate` finds the root and the index of the file. A file of a dependency uses the
-   index of the dependency and a root that uses it. When the editor opens a file outside all
-   roots and dependencies, `World::ensure_root` makes a new root: its project, or the file
-   alone.
-3. `Resolver::new` starts a resolver for this request. It has a parse cache, a depth guard
-   (32), a step budget (200 000) and a memo of the module lookups.
+   index of the dependency and a root that uses it.
+3. `Resolver::new` starts a resolver for this request. It has a parse cache (128 files), a depth
+   guard (32), a step budget (200 000) and a memo of the module lookups.
 4. `query.rs` resolves the identifier at the offset.
    - Definition: the targets of the name.
    - References: the occurrences of the name in the index of the root, each one resolved, kept
      when it has the same target. The related items (trait and impl items) count as the same
      target.
-   - Rename: the references, then a check of the new name.
-5. The resolver drops at the end of the request, with all the syntax trees.
+   - Rename: a check of the new name, then the references. Past the step budget, the rename is
+     refused: it would not be complete.
+5. The resolver drops at the end of the request, with all the syntax trees. New code keeps no
+   syntax tree after a request.
 
 ## Index
 
-`Index::build` parses the files on 8 threads, then merges the summaries on one thread. Each
-index has its own interner: the names of two indexes compare as strings.
+For each file of a root, the index keeps the declarations, the `use` items, the `impl` blocks and
+the offset of each identifier. It skips the files that git ignores, and `target/`.
+
+`Index::build` parses the files on 8 threads at most, then merges the summaries on one thread.
+Each index has its own interner: the names of two indexes compare as strings.
 
 A change to a file (`didChange`, or the file watcher) replaces the summary of this file only.
-The index expands the macros called without arguments again after each change. Each call keeps
-its items in its own expansion file: a change removes them, then the expansion adds them again.
+The index expands a macro called without arguments again only when the file of the call or the file
+of the macro changes. Each call keeps its items in its own expansion file: a change removes them,
+then the expansion adds them again.
+
+After a change to the index, [measure the memory](memory-measurement.md) again.
 
 ## Dependencies
 
+`layout::dependencies` reads all the `Cargo.lock` and `Cargo.toml` files of a root to find the
+packages and their renames (`gtk = { package = "gtk4" }`). The sources of a package are in
+`$CARGO_HOME/registry/src`. A change to one of these files reads the dependencies of the root
+again.
+
 `World.deps` keeps the dependency indexes, shared by all the roots. `DepStore::id` indexes a
-dependency the first time that a path names its crate. It reads the `Cargo.lock` and
-`Cargo.toml` files of the root to find the packages and their renames. A change to one of these
-files reads the dependencies of the root again.
+dependency the first time that a path names its crate, or that a request comes from one of its
+files. It indexes only the library, and keeps no occurrences: Find References and Rename do not go
+into the dependencies.
 
 ## Tests
 
-The tests are one binary, in `crates/server/tests/integration`. `common.rs` has their helpers.
+The integration tests are one binary, in `crates/server/tests/integration`. `common.rs` has their
+helpers. The unit tests are in the files of `src`.
 
 | Test | What it checks |
 |---|---|
 | `resolve.rs` | The `.case` files of `tests/data/resolve/`: a `<ref>` must resolve to the `<def>`. Most come from `RsResolveTest` of Lite. |
-| `usages.rs` | Find References and Rename, from `RsFindUsagesTest` and `RsRenameTest` of Lite. |
+| `usages.rs` | Find References and Rename, from `RsFindUsagesTest`, `RsRenameTest` and `RsInheritanceTest` of Lite. |
+| `deps.rs` | The dependencies, from a temporary Cargo registry: versions, renames, library paths, and the files that the editor opens. |
+| `edits.rs` | The index after the editor changes, opens or closes files. |
 | `playground.rs` | The playground of Lite (`tests/data/playground.case`). |
 | `lsp.rs` | The server over an in-memory connection. |
 
-The test data uses `.case` files and not `.rs` files: the markers are not valid Rust.
+A new resolution case comes with a `.case` file in `crates/server/tests/data/resolve/`. The test
+data uses `.case` files and not `.rs` files: the markers are not valid Rust.
