@@ -1,14 +1,20 @@
 //! The binary: the language server over stdio, or the measurement of the index.
 
+use std::env;
+use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use tree_sitter::Node;
+use zed_lite_lsp::console::{self, Elapsed};
 use zed_lite_lsp::index;
+use zed_lite_lsp::offset::to_usize;
 use zed_lite_lsp::parse::{self, Parsed};
 use zed_lite_lsp::query;
 use zed_lite_lsp::server;
-use zed_lite_lsp::world::World;
+use zed_lite_lsp::world::{Src, World};
 
 const USAGE: &str = "usage: zed-lite-lsp [--version | definition|references <file>:<line>:<column>
                      | index [--deps | --walk] <folder>...]
@@ -29,19 +35,23 @@ struct Walk {
 }
 
 /// Prints the targets or the usages of the name at a place, like the editor asks for them.
-fn at_place(command: &str, args: &[String]) -> ExitCode {
+fn at_place(command: &str, args: &[String]) -> io::Result<ExitCode> {
     let place = args.first().map_or_default(String::as_str);
     let mut parts = place.rsplitn(3, ':');
-    let column = parts.next().and_then(|part| part.parse::<usize>().ok());
-    let line = parts.next().and_then(|part| part.parse::<usize>().ok());
+    let column = parts
+        .next()
+        .and_then(|part| return part.parse::<usize>().ok());
+    let line = parts
+        .next()
+        .and_then(|part| return part.parse::<usize>().ok());
     let (path, line, column) = match (parts.next(), line, column) {
         (Some(path), Some(line), Some(column)) => (path, line, column),
         _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::FAILURE;
+            console::error(USAGE);
+            return Ok(ExitCode::FAILURE);
         }
     };
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let path = fs::canonicalize(path).unwrap_or_else(|_| return PathBuf::from(path));
     let mut world = World::default();
     world.ensure_root(&path);
     let text = world.text(&path).unwrap_or_default();
@@ -50,127 +60,197 @@ fn at_place(command: &str, args: &[String]) -> ExitCode {
         .take(line.saturating_sub(1))
         .map(str::len)
         .sum();
-    let offset = start + column.saturating_sub(1);
+    let offset = start.saturating_add(column.saturating_sub(1));
     let ask = || match command {
-        "references" => query::references(&world, &path, offset, true),
-        _ => query::definition(&world, &path, offset),
+        "references" => return query::references(&world, &path, offset, true),
+        _ => return query::definition(&world, &path, offset),
     };
     // The first request can index dependencies: the second one shows the time of a warm server.
-    let begin = Instant::now();
+    let first_start = Instant::now();
     let locs = ask();
-    let first = begin.elapsed();
-    let begin = Instant::now();
+    let first = Elapsed(first_start.elapsed());
+    let second_start = Instant::now();
     ask();
-    eprintln!(
-        "{} results: first request {first:?}, second request {:?}",
-        locs.len(),
-        begin.elapsed()
-    );
+    let second = Elapsed(second_start.elapsed());
+    console::error(&format!(
+        "{} results: first request {first}, second request {second}",
+        locs.len()
+    ));
     for loc in locs {
         let target = world.text(&loc.path).unwrap_or_default();
-        let line = target[..loc.start as usize].matches('\n').count() + 1;
-        println!("{}:{line}", loc.path.display());
+        let target_line = line_at(&target, to_usize(loc.start));
+        let usage = format!("{}:{target_line}", loc.path.display());
+        match console::print(&usage) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
-    ExitCode::SUCCESS
+    return Ok(ExitCode::SUCCESS);
 }
 
 /// Indexes folders like the server does, and prints the sizes and the memory of the process.
-fn index(args: &[String]) -> ExitCode {
-    let deps = args.iter().any(|arg| arg == "--deps");
-    let walk = args.iter().any(|arg| arg == "--walk");
+fn index(args: &[String]) -> io::Result<ExitCode> {
+    let deps = args.iter().any(|arg| return arg == "--deps");
+    let walk = args.iter().any(|arg| return arg == "--walk");
     let folders: Vec<PathBuf> = args
         .iter()
-        .filter(|arg| !arg.starts_with("--"))
+        .filter(|arg| return !arg.starts_with("--"))
         .map(PathBuf::from)
         .collect();
     if folders.is_empty() {
-        eprintln!("{USAGE}");
-        return ExitCode::FAILURE;
+        console::error(USAGE);
+        return Ok(ExitCode::FAILURE);
     }
     let mut world = World::default();
-    let start = Instant::now();
+    let roots_start = Instant::now();
     for folder in &folders {
         let root = world.add_root(folder);
         let stats = world
-            .index(zed_lite_lsp::world::Src::Root(root))
-            .map(|index| index.stats());
-        if let Some(stats) = stats {
-            println!(
-                "{}: {} files, {} declarations, {} occurrences, {} names",
-                folder.display(),
-                stats.files,
-                stats.declarations,
-                stats.occurrences,
-                stats.names
-            );
+            .index(Src::Root(root))
+            .map(|index| return index.stats());
+        match stats {
+            None => {}
+            Some(stats) => {
+                let line = format!(
+                    "{}: {} files, {} declarations, {} occurrences, {} names",
+                    folder.display(),
+                    stats.files,
+                    stats.declarations,
+                    stats.occurrences,
+                    stats.names
+                );
+                match console::print(&line) {
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                }
+            }
         }
     }
-    println!("roots indexed in {:?}", start.elapsed());
+    let roots_time = Elapsed(roots_start.elapsed());
+    match console::print(&format!("roots indexed in {roots_time}")) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
     if deps {
-        let start = Instant::now();
-        world.index_all_dependencies();
-        println!(
-            "{} dependencies indexed in {:?}",
-            world.indexed_dependencies(),
-            start.elapsed()
-        );
+        match index_dependencies(&world) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     if walk {
-        let start = Instant::now();
-        let walk = walk_uses(&world);
-        println!(
-            "{} of {} names of `use` items resolved, {} dependencies indexed, in {:?}",
-            walk.found,
-            walk.asked,
-            world.indexed_dependencies(),
-            start.elapsed()
-        );
-        println!(
-            "slowest definition: {:?} at {}",
-            walk.slowest, walk.slowest_at
-        );
+        match measure_walk(&world) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
     for line in memory_lines() {
-        println!("{line}");
+        match console::print(&line) {
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
     }
-    ExitCode::SUCCESS
+    return Ok(ExitCode::SUCCESS);
+}
+
+/// Indexes every dependency of the roots, and prints the time.
+fn index_dependencies(world: &World) -> io::Result<()> {
+    let start = Instant::now();
+    world.index_all_dependencies();
+    return console::print(&format!(
+        "{} dependencies indexed in {}",
+        world.indexed_dependencies(),
+        Elapsed(start.elapsed())
+    ));
+}
+
+/// The line of a byte offset, from 1.
+fn line_at(text: &str, offset: usize) -> usize {
+    return text
+        .bytes()
+        .take(offset)
+        .filter(|byte| return *byte == b'\n')
+        .count()
+        .saturating_add(1);
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None => match server::run() {
-            Err(err) => {
-                eprintln!("zed-lite-lsp: {err}");
-                ExitCode::FAILURE
-            }
-            Ok(()) => ExitCode::SUCCESS,
-        },
-        Some("--version") => {
-            println!("zed-lite-lsp {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        // The reader of the output can stop before the end: `| head`.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
+        Err(error) => {
+            console::error(&format!("zed-lite-lsp: {error}"));
+            return ExitCode::FAILURE;
         }
-        Some(command @ ("definition" | "references")) => at_place(command, &args[1..]),
-        Some("index") => index(&args[1..]),
-        Some(_) => {
-            eprintln!("{USAGE}");
-            ExitCode::FAILURE
-        }
+        Ok(code) => return code,
     }
+}
+
+/// Resolves the names of the `use` items, and prints the count and the times.
+fn measure_walk(world: &World) -> io::Result<()> {
+    let start = Instant::now();
+    let walk = walk_uses(world);
+    let names = format!(
+        "{} of {} names of `use` items resolved, {} dependencies indexed, in {}",
+        walk.found,
+        walk.asked,
+        world.indexed_dependencies(),
+        Elapsed(start.elapsed())
+    );
+    match console::print(&names) {
+        Err(error) => return Err(error),
+        Ok(()) => {}
+    }
+    return console::print(&format!(
+        "slowest definition: {} at {}",
+        Elapsed(walk.slowest),
+        walk.slowest_at
+    ));
 }
 
 /// `VmRSS` (the memory now) and `VmHWM` (the peak) of the process, from `/proc`.
 fn memory_lines() -> Vec<String> {
-    std::fs::read_to_string("/proc/self/status")
+    return fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
         .lines()
-        .filter(|line| line.starts_with("VmRSS") || line.starts_with("VmHWM"))
-        .map(str::to_string)
-        .collect()
+        .filter(|line| return line.starts_with("VmRSS") || line.starts_with("VmHWM"))
+        .map(str::to_owned)
+        .collect();
+}
+
+/// Runs the command of the arguments, or the server without arguments.
+fn run(args: &[String]) -> io::Result<ExitCode> {
+    let (command, rest) = match args.split_first() {
+        None => return Ok(serve()),
+        Some(parts) => parts,
+    };
+    match command.as_str() {
+        "--version" => {
+            let version = format!("zed-lite-lsp {}", env!("CARGO_PKG_VERSION"));
+            return console::print(&version).map(|()| return ExitCode::SUCCESS);
+        }
+        "definition" | "references" => return at_place(command, rest),
+        "index" => return index(rest),
+        _ => {
+            console::error(USAGE);
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+}
+
+/// Runs the language server over stdio.
+fn serve() -> ExitCode {
+    match server::run() {
+        Err(error) => {
+            console::error(&format!("zed-lite-lsp: {error}"));
+            return ExitCode::FAILURE;
+        }
+        Ok(()) => return ExitCode::SUCCESS,
+    }
 }
 
 /// The offsets of the names that a `use` item brings: `use a::{b, c as d}` gives `b` and `c`.
-fn use_names(root: tree_sitter::Node<'_>) -> Vec<usize> {
+fn use_names(root: Node<'_>) -> Vec<usize> {
     let mut found = Vec::new();
     let mut stack = vec![root];
     let mut in_use = Vec::new();
@@ -182,14 +262,15 @@ fn use_names(root: tree_sitter::Node<'_>) -> Vec<usize> {
     }
     while let Some(node) = in_use.pop() {
         let last_of_path = node.parent().is_none_or(|parent| {
-            parent.kind() != "scoped_identifier" || parent.child_by_field_name("name") == Some(node)
+            return parent.kind() != "scoped_identifier"
+                || parent.child_by_field_name("name") == Some(node);
         });
         if node.kind() == "identifier" && last_of_path {
             found.push(node.start_byte());
         }
         in_use.extend(parse::children(node));
     }
-    found
+    return found;
 }
 
 /// Goes to the definition of the last name of each `use` path of each root file. It prints the
@@ -202,9 +283,9 @@ fn walk_uses(world: &World) -> Walk {
         slowest_at: String::new(),
     };
     let files: Vec<PathBuf> = world
-        .roots
+        .roots()
         .iter()
-        .flat_map(|root| index::rust_files(&root.dir))
+        .flat_map(|root| return index::rust_files(&root.dir))
         .collect();
     for path in files {
         let parsed = match world.text(&path).and_then(Parsed::new) {
@@ -212,8 +293,8 @@ fn walk_uses(world: &World) -> Walk {
             Some(parsed) => parsed,
         };
         for offset in use_names(parsed.tree.root_node()) {
-            walk.asked += 1;
-            let line = parsed.text[..offset].matches('\n').count() + 1;
+            walk.asked = walk.asked.saturating_add(1);
+            let line = line_at(&parsed.text, offset);
             let start = Instant::now();
             let found = !query::definition(world, &path, offset).is_empty();
             let elapsed = start.elapsed();
@@ -222,11 +303,11 @@ fn walk_uses(world: &World) -> Walk {
                 walk.slowest_at = format!("{}:{line}", path.display());
             }
             if found {
-                walk.found += 1;
+                walk.found = walk.found.saturating_add(1);
                 continue;
             }
-            eprintln!("unresolved: {}:{line}", path.display());
+            console::error(&format!("unresolved: {}:{line}", path.display()));
         }
     }
-    walk
+    return walk;
 }

@@ -1,0 +1,10 @@
+//- src/lib.rs
+macro_rules! outer { ($($item:item)*) => { $($item)* } }
+macro_rules! inner { ($($item:item)*) => { $($item)* } }
+mod tools { pub fn <def>make() {} }
+use tools::*;
+struct S;
+impl S {
+    outer! { inner! { fn make() {} } }
+}
+fn f() { <ref>make(); }

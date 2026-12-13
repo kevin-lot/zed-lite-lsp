@@ -1,11 +1,11 @@
 //! Find Usages and rename. The cases come from `RsFindUsagesTest`, `RsRenameTest` and
 //! `RsInheritanceTest` of Lite. `<ref>` marks the cursor.
 
-// In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
-#[cfg(test)]
-mod common;
+use std::fmt::Write as _;
 
-use common::{Fixture, text_of};
+use zed_lite_lsp::query;
+
+use crate::common::{Fixture, text_of};
 
 const API: &str = "pub trait Api { fn run(&self); }\npub fn g<T: Api>(t: T) { t.run(); }";
 
@@ -20,9 +20,23 @@ fn f(a: A, b: B<u8>, o: Other, d: &dyn Api) { a.run(); b.run(); o.run(); d.run()
 
 /// The implementations after a rename of `run` to `start`: `Other::run` is inherent.
 fn impls_after(code: &str) -> String {
-    code.replace("run", "start")
+    return code
+        .replace("run", "start")
         .replace("Other { fn start", "Other { fn run")
-        .replace("o.start", "o.run")
+        .replace("o.start", "o.run");
+}
+
+#[test]
+fn in_a_cycle_of_globs_each_usage_is_found() {
+    let fixture = Fixture::new(
+        "//- src/lib.rs\nmod a; mod b; mod c; pub use a::*; pub use b::*; pub use c::*; fn f(_: Thing) {}\n//- src/a.rs\nuse super::*; fn g(_: Thing) {}\n//- src/b.rs\nuse super::*; fn h(_: Thing) {}\n//- src/c.rs\npub struct <ref>Thing;",
+    );
+    let files: Vec<String> = fixture
+        .usages()
+        .iter()
+        .map(|usage| return usage.split(':').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(files, ["a.rs", "b.rs", "lib.rs"]);
 }
 
 #[test]
@@ -39,7 +53,7 @@ fn project_scope_finds_every_usage() {
     let files: Vec<String> = fixture
         .usages()
         .iter()
-        .map(|usage| usage.split(':').next().unwrap().to_string())
+        .map(|usage| return usage.split(':').next().unwrap().to_owned())
         .collect();
     assert_eq!(files, ["a.rs", "a.rs", "b.rs"]);
 }
@@ -71,9 +85,9 @@ fn rename_field_through_method_access() {
 
 #[test]
 fn rename_from_an_implementation_renames_the_trait_and_the_other_implementations() {
-    let at = IMPLS.find("fn run").unwrap();
-    let at = IMPLS[at + 1..].find("fn run").unwrap() + at + 1 + 4;
-    let marked = format!("{}<ref>{}", &IMPLS[..at], &IMPLS[at..]);
+    let (at, _) = IMPLS.match_indices("run").nth(1).unwrap();
+    let (before, after) = IMPLS.split_at(at);
+    let marked = format!("{before}<ref>{after}");
     let fixture = Fixture::new(&format!(
         "//- src/lib.rs\nmod api; mod imp;\n//- src/api.rs\n{API}\n//- src/imp.rs\n{marked}"
     ));
@@ -132,12 +146,27 @@ fn rename_of_an_inherent_function_leaves_the_trait_alone() {
     );
 }
 
+/// A rename that stops at the budget of steps would change only a part of the usages.
+#[test]
+fn rename_past_the_budget_is_refused() {
+    let calls = ".next()".repeat(10);
+    let mut code = "struct S; impl S { fn ne<ref>xt(&self) -> S { S } }\n".to_owned();
+    for number in 0..2_000_u32 {
+        writeln!(code, "fn f{number}(s: S) {{ s{calls}; }}").unwrap();
+    }
+    let fixture = Fixture::new(&code);
+    let reference = fixture.case.reference.as_ref().unwrap();
+    let path = fixture.path(&reference.path);
+    let result = query::rename(&fixture.world, &path, reference.offset, "follow");
+    result.unwrap_err();
+}
+
 #[test]
 fn rename_refuses_a_keyword() {
     let fixture = Fixture::new("fn ki<ref>nd() {}");
     let reference = fixture.case.reference.as_ref().unwrap();
     for keyword in ["type", "fn", "self", "gen"] {
-        let result = zed_lite_lsp::query::rename(
+        let result = query::rename(
             &fixture.world,
             &fixture.path(&reference.path),
             reference.offset,
@@ -151,11 +180,11 @@ fn rename_refuses_a_keyword() {
 fn rename_refuses_a_name_that_is_not_an_identifier() {
     let fixture = Fixture::new("fn fo<ref>o() {}");
     let reference = fixture.case.reference.as_ref().unwrap();
-    let result = zed_lite_lsp::query::rename(
+    let result = query::rename(
         &fixture.world,
         &fixture.path(&reference.path),
         reference.offset,
         "a-b",
     );
-    assert!(result.is_err());
+    result.unwrap_err();
 }

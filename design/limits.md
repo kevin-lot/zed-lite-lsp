@@ -18,7 +18,7 @@ not exact.
 | Case | What the server does |
 |---|---|
 | `macro_rules!` called at item level with a body (`cfg_x! { … }`) | It indexes the items of the body. |
-| `macro_rules!` called without arguments (`crate_root!();`) | It indexes the items of the first rule. It does this again after each change to a file of the root. The macro text comes from the disk, not from the open document. |
+| `macro_rules!` called without arguments (`crate_root!();`) | It indexes the items of the first rule. It does this again after each change to a file of the root. The macro text comes from the open document, else from the disk. |
 | Other `macro_rules!` | No expansion. A name in the arguments resolves by name in the same package. |
 | `bitflags!` and similar | It finds `struct Name`, `enum Name`, `fn name` … at the top of the body. |
 | Procedural macros and `derive` | No expansion. A `derive` of a known trait gives the trait methods. |
@@ -48,4 +48,4 @@ not exact.
 |---|---|
 | The first request that names a large dependency | Up to 2 s, once, to index it (`gtk4`: 1.8 s). |
 | Find References of a very common name (`new`) | About 0.5 s: each occurrence of the name is resolved. |
-| A request in a crate with cycles of globs | Limited by a budget of 200 000 resolution steps. Past the budget, the request gives fewer results. |
+| A request in a crate with cycles of globs | Limited by a budget of 200 000 resolution steps. Past the budget, Go to Definition and Find References give fewer results, and a rename is refused. |

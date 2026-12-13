@@ -1,15 +1,13 @@
 //! The Rust playground of Lite (`playground/backend/rust`): a lib and a binary crate.
 
-// In a test module: clippy.toml then allows `expect()` and `unwrap()` in the helpers too.
-#[cfg(test)]
-mod common;
-
+use std::fs;
 use std::path::Path;
 
-use common::{Fixture, definition};
 use zed_lite_lsp::query;
 
-const PLAYGROUND: &str = include_str!("data/playground.case");
+use crate::common::{Fixture, definition};
+
+const PLAYGROUND: &str = include_str!("../data/playground.case");
 
 #[test]
 fn field_of_a_struct_literal_in_the_binary() {
@@ -70,11 +68,11 @@ fn reexport_in_a_use_of_the_lib_crate() {
 fn usages_of_a_struct_cross_the_crates() {
     let fixture = Fixture::new(PLAYGROUND);
     let path = fixture.path(Path::new("src/shapes.rs"));
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
     let offset = text.find("struct Circle").unwrap() + "struct ".len();
     let mut files: Vec<String> = query::references(&fixture.world, &path, offset, false)
         .iter()
-        .map(|loc| loc.path.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|loc| return loc.path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     files.sort();
     files.dedup();

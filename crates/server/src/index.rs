@@ -4,16 +4,20 @@
 //! identifier. It keeps no syntax tree: a request parses the files again.
 
 use std::collections::HashMap;
+use std::fs;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::thread;
 
 use tree_sitter::Node;
 
+use crate::console;
 use crate::layout::{self, Layout};
+use crate::offset::{to_u32, to_usize};
 use crate::parse;
 
 /// The text of a file: the open document, or the file on disk.
-pub type Texts<'a> = dyn Fn(&Path) -> Option<String> + 'a;
+pub type Texts<'text> = dyn Fn(&Path) -> Option<String> + 'text;
 
 /// A crate of the index.
 #[derive(Debug)]
@@ -45,20 +49,6 @@ pub struct Decl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileId(pub u32);
 
-#[derive(Debug)]
-pub struct FileInfo {
-    /// True for the items of a macro expansion: their places are in the file of the macro.
-    pub expansion: bool,
-    pub module: ModId,
-    /// The names of the file: the index removes them when the file changes.
-    names: Vec<Name>,
-    pub path: PathBuf,
-    /// True for a file that is gone from the disk.
-    pub removed: bool,
-    /// The modules that hold the `use` items of the file.
-    use_modules: Vec<ModId>,
-}
-
 /// An `impl` block, found again with a parse of its file.
 #[derive(Clone, Copy, Debug)]
 pub struct ImplRef {
@@ -73,97 +63,154 @@ pub struct Index {
     /// each change.
     calls: Vec<Call>,
     crate_by_root: HashMap<PathBuf, u32>,
-    pub crates: Vec<CrateInfo>,
+    crates: Vec<CrateInfo>,
     /// True for a dependency: no occurrences, no items in function bodies.
     declarations_only: bool,
     decls: HashMap<Name, Vec<Decl>>,
     file_by_path: HashMap<PathBuf, FileId>,
-    pub files: Vec<FileInfo>,
+    files: Vec<FileInfo>,
     /// The expansion files of removed calls, used again by new calls.
     free_files: Vec<FileId>,
     impls: HashMap<Name, Vec<ImplRef>>,
     interner: Interner,
-    pub modules: Vec<Module>,
+    modules: Vec<Module>,
     occurrences: HashMap<Name, Vec<(FileId, u32)>>,
 }
 
 impl Index {
     /// Indexes the files on a few threads. The merge runs on the caller thread.
     #[must_use]
-    pub fn build(files: &[PathBuf], declarations_only: bool) -> Index {
-        let mut index = Index::new(declarations_only);
-        let threads = thread::available_parallelism().map_or(2, |n| n.get().min(8));
+    pub fn build(files: &[PathBuf], declarations_only: bool) -> Self {
+        let mut index = Self::new(declarations_only);
+        let threads = thread::available_parallelism().map_or(2, |n| return n.get().min(8));
         let chunk = files.len().div_ceil(threads).max(1);
         let summaries: Vec<Vec<Summary>> = thread::scope(|scope| {
-            let handles: Vec<_> = files
-                .chunks(chunk)
-                .map(|part| {
-                    scope.spawn(move || {
-                        part.iter()
-                            .filter_map(|path| summarize_path(path, declarations_only))
-                            .collect::<Vec<_>>()
-                    })
+            // All the threads start before the first `join`.
+            let mut handles = Vec::with_capacity(threads);
+            for part in files.chunks(chunk) {
+                handles.push(scope.spawn(move || {
+                    return part
+                        .iter()
+                        .filter_map(|path| return summarize_path(path, declarations_only))
+                        .collect::<Vec<_>>();
+                }));
+            }
+            return handles
+                .into_iter()
+                .filter_map(|handle| match handle.join() {
+                    Err(_) => {
+                        console::error(
+                            "zed-lite-lsp: an indexing thread failed: its files are not indexed",
+                        );
+                        return None;
+                    }
+                    Ok(summaries) => return Some(summaries),
                 })
                 .collect();
-            handles
-                .into_iter()
-                .filter_map(|handle| handle.join().ok())
-                .collect()
         });
         for summary in summaries.into_iter().flatten() {
             index.add(summary);
         }
-        index.expand_calls(|_, _| true, &|path| std::fs::read_to_string(path).ok());
-        index
+        index.expand_calls(|_, _| return true, &|path| {
+            return fs::read_to_string(path).ok();
+        });
+        return index;
+    }
+
+    /// The crate of a module.
+    #[must_use]
+    pub fn crate_info(&self, module: ModId) -> Option<&CrateInfo> {
+        let info = match self.module(module) {
+            None => return None,
+            Some(info) => info,
+        };
+        return self.crates.get(to_usize(info.crate_id));
     }
 
     /// The crate root module of each library crate, by name.
     #[must_use]
     pub fn crate_named(&self, name: &str) -> Option<ModId> {
-        self.crates
+        return self
+            .crates
             .iter()
-            .find(|info| info.lib && info.name == name)
-            .map(|info| info.root)
+            .find(|info| return info.lib && info.name == name)
+            .map(|info| return info.root);
     }
 
     pub fn decls_named(&self, name: &str) -> &[Decl] {
-        self.name(name)
-            .and_then(|name| self.decls.get(&name))
-            .map_or(&[], Vec::as_slice)
+        return self
+            .name(name)
+            .and_then(|name| return self.decls.get(&name))
+            .map_or(&[], Vec::as_slice);
     }
 
     #[must_use]
     pub fn file(&self, path: &Path) -> Option<FileId> {
-        self.file_by_path.get(path).copied()
+        return self.file_by_path.get(path).copied();
     }
 
     #[must_use]
     pub fn file_path(&self, file: FileId) -> Option<&Path> {
-        self.files
-            .get(file.0 as usize)
-            .map(|info| info.path.as_path())
+        return self
+            .files
+            .get(to_usize(file.0))
+            .map(|info| return info.path.as_path());
     }
 
     pub fn impls_of(&self, type_name: &str) -> &[ImplRef] {
-        self.name(type_name)
-            .and_then(|name| self.impls.get(&name))
-            .map_or(&[], Vec::as_slice)
+        return self
+            .name(type_name)
+            .and_then(|name| return self.impls.get(&name))
+            .map_or(&[], Vec::as_slice);
+    }
+
+    /// The crate root module of the first library crate.
+    #[must_use]
+    pub fn library(&self) -> Option<ModId> {
+        return self
+            .crates
+            .iter()
+            .find(|info| return info.lib)
+            .map(|info| return info.root);
     }
 
     #[must_use]
     pub fn module(&self, id: ModId) -> Option<&Module> {
-        self.modules.get(id.0 as usize)
+        return self.modules.get(to_usize(id.0));
+    }
+
+    /// The file of a module that is a file, not an inline `mod m { … }`.
+    #[must_use]
+    pub fn module_file(&self, module: ModId) -> Option<FileId> {
+        let position = match self
+            .files
+            .iter()
+            .position(|info| return info.module == module && !info.expansion && !info.removed)
+        {
+            None => return None,
+            Some(position) => position,
+        };
+        return u32::try_from(position).ok().map(FileId);
+    }
+
+    #[must_use]
+    pub fn module_of(&self, file: FileId) -> Option<ModId> {
+        return self
+            .files
+            .get(to_usize(file.0))
+            .map(|info| return info.module);
     }
 
     #[must_use]
     pub fn name(&self, text: &str) -> Option<Name> {
-        self.interner.ids.get(text).copied()
+        return self.interner.ids.get(text).copied();
     }
 
     pub fn occurrences(&self, name: &str) -> &[(FileId, u32)] {
-        self.name(name)
-            .and_then(|name| self.occurrences.get(&name))
-            .map_or(&[], Vec::as_slice)
+        return self
+            .name(name)
+            .and_then(|name| return self.occurrences.get(&name))
+            .map_or(&[], Vec::as_slice);
     }
 
     /// Removes a file that is gone. `texts` gives the text of the other files.
@@ -176,44 +223,54 @@ impl Index {
         let macros = self.macros_of(file);
         self.forget(file);
         self.drop_calls(file);
-        if let Some(info) = self.files.get_mut(file.0 as usize) {
-            info.removed = true;
+        match self.files.get_mut(to_usize(file.0)) {
+            None => {}
+            Some(info) => {
+                info.removed = true;
+            }
         }
         self.expand_calls(
-            |_, call| call.source == Some(file) || macros.contains(&call.name),
+            |_, call| return call.source == Some(file) || macros.contains(&call.name),
             texts,
         );
     }
 
     pub fn stats(&self) -> Stats {
-        Stats {
+        return Stats {
             declarations: self.decls.values().map(Vec::len).sum(),
             files: self.files.len(),
             names: self.interner.names.len(),
             occurrences: self.occurrences.values().map(Vec::len).sum(),
-        }
+        };
     }
 
     #[must_use]
     pub fn text(&self, name: Name) -> &str {
-        self.interner
+        return self
+            .interner
             .names
-            .get(name.0 as usize)
-            .map_or("", |text| text)
+            .get(to_usize(name.0))
+            .map_or("", |text| return text);
     }
 
     /// Indexes a file again, with its new text. `texts` gives the text of the other files: the
     /// open documents first.
     pub fn update_file(&mut self, path: &Path, text: String, texts: &Texts<'_>) {
         let mut macros = Vec::new();
-        if let Some(file) = self.file(path) {
-            macros = self.macros_of(file);
-            self.forget(file);
-            self.drop_calls(file);
+        match self.file(path) {
+            None => {}
+            Some(file) => {
+                macros = self.macros_of(file);
+                self.forget(file);
+                self.drop_calls(file);
+            }
         }
         let first_new = self.calls.len();
-        if let Some(summary) = summarize(path.to_path_buf(), text, self.declarations_only) {
-            self.add(summary);
+        match summarize(path.to_path_buf(), text, self.declarations_only) {
+            None => {}
+            Some(summary) => {
+                self.add(summary);
+            }
         }
         let file = match self.file(path) {
             None => return,
@@ -222,7 +279,9 @@ impl Index {
         macros.extend(self.macros_of(file));
         // Only the calls of this file, and the calls of a macro of this file, change.
         self.expand_calls(
-            |at, call| at >= first_new || call.source == Some(file) || macros.contains(&call.name),
+            |at, call| {
+                return at >= first_new || call.source == Some(file) || macros.contains(&call.name);
+            },
             texts,
         );
     }
@@ -245,7 +304,10 @@ impl Index {
             });
         }
         for (start, end) in summary.occurrences {
-            let text = summary.text.get(start as usize..end as usize).unwrap_or("");
+            let text = summary
+                .text
+                .get(to_usize(start)..to_usize(end))
+                .unwrap_or("");
             let name = self.interner.intern(text);
             self.occurrences
                 .entry(name)
@@ -270,16 +332,20 @@ impl Index {
                 kind: raw.kind,
                 module: decl_module,
                 name,
-                owner: raw.owner.map(|owner| self.interner.intern(&owner)),
+                owner: raw.owner.map(|owner| return self.interner.intern(&owner)),
                 start: raw.start,
-                trait_name: raw.trait_name.map(|name| self.interner.intern(&name)),
+                trait_name: raw
+                    .trait_name
+                    .map(|trait_name| return self.interner.intern(&trait_name)),
             };
             self.decls.entry(name).or_default().push(decl);
             names.push(name);
         }
         for raw in items.impls {
             let name = self.interner.intern(&raw.type_name);
-            let trait_name = raw.trait_name.map(|name| self.interner.intern(&name));
+            let trait_name = raw
+                .trait_name
+                .map(|trait_name| return self.interner.intern(&trait_name));
             self.impls.entry(name).or_default().push(ImplRef {
                 file,
                 start: raw.start,
@@ -290,19 +356,25 @@ impl Index {
         for raw in items.uses {
             let use_module = self.child_path(module, &raw.modules);
             let entry = Use {
-                alias: raw.alias.map(|alias| self.interner.intern(&alias)),
+                alias: raw.alias.map(|alias| return self.interner.intern(&alias)),
                 file,
                 path: raw
                     .path
                     .iter()
-                    .map(|segment| self.interner.intern(segment))
+                    .map(|segment| return self.interner.intern(segment))
                     .collect(),
             };
-            if let Some(target) = self.modules.get_mut(use_module.0 as usize) {
-                target.uses.push(entry);
+            match self.modules.get_mut(to_usize(use_module.0)) {
+                None => {}
+                Some(target) => {
+                    target.uses.push(entry);
+                }
             }
-            if let Some(info) = self.files.get_mut(file.0 as usize) {
-                info.use_modules.push(use_module);
+            match self.files.get_mut(to_usize(file.0)) {
+                None => {}
+                Some(info) => {
+                    info.use_modules.push(use_module);
+                }
             }
         }
     }
@@ -310,21 +382,27 @@ impl Index {
     /// The child module with this name, created when it is missing.
     fn child(&mut self, parent: ModId, name: Name) -> ModId {
         let found = self.module(parent).and_then(|module| {
-            module
-                .children
-                .iter()
-                .copied()
-                .find(|child| self.module(*child).is_some_and(|m| m.name == name))
+            return module.children.iter().copied().find(|child| {
+                return self
+                    .module(*child)
+                    .is_some_and(|info| return info.name == name);
+            });
         });
-        if let Some(found) = found {
-            return found;
+        match found {
+            None => {}
+            Some(found) => return found,
         }
-        let crate_id = self.module(parent).map_or(0, |module| module.crate_id);
+        let crate_id = self
+            .module(parent)
+            .map_or(0, |module| return module.crate_id);
         let id = self.push_module(name, Some(parent), crate_id);
-        if let Some(module) = self.modules.get_mut(parent.0 as usize) {
-            module.children.push(id);
+        match self.modules.get_mut(to_usize(parent.0)) {
+            None => {}
+            Some(module) => {
+                module.children.push(id);
+            }
         }
-        id
+        return id;
     }
 
     fn child_path(&mut self, mut module: ModId, names: &[String]) -> ModId {
@@ -332,19 +410,20 @@ impl Index {
             let name = self.interner.intern(name);
             module = self.child(module, name);
         }
-        module
+        return module;
     }
 
     /// The root module of the crate of a file. It creates the crate on first use.
     fn crate_root(&mut self, layout: &Layout) -> ModId {
-        if let Some(info) = self
+        match self
             .crate_by_root
             .get(&layout.crate_root)
-            .and_then(|id| self.crates.get(*id as usize))
+            .and_then(|id| return self.crates.get(to_usize(*id)))
         {
-            return info.root;
+            None => {}
+            Some(info) => return info.root,
         }
-        let crate_id = u32::try_from(self.crates.len()).unwrap_or(u32::MAX);
+        let crate_id = to_u32(self.crates.len());
         let name = self.interner.intern(&layout.crate_name);
         let root = self.push_module(name, None, crate_id);
         self.crates.push(CrateInfo {
@@ -355,14 +434,14 @@ impl Index {
         });
         self.crate_by_root
             .insert(layout.crate_root.clone(), crate_id);
-        root
+        return root;
     }
 
     /// Removes the calls of a file and their expansions.
     fn drop_calls(&mut self, caller: FileId) {
-        let (dropped, kept): (Vec<Call>, Vec<Call>) = std::mem::take(&mut self.calls)
+        let (dropped, kept): (Vec<Call>, Vec<Call>) = mem::take(&mut self.calls)
             .into_iter()
-            .partition(|call| call.caller == caller);
+            .partition(|call| return call.caller == caller);
         self.calls = kept;
         for call in dropped {
             self.forget(call.expansion);
@@ -374,28 +453,32 @@ impl Index {
     /// items in `macro_rules! crate_root`, then calls `crate_root!();`.
     fn expand_calls(&mut self, which: impl Fn(usize, &Call) -> bool, texts: &Texts<'_>) {
         for at in 0..self.calls.len() {
-            let call = self.calls[at];
+            let call = match self.calls.get(at).copied() {
+                None => break,
+                Some(call) => call,
+            };
             if !which(at, &call) {
                 continue;
             }
             self.forget(call.expansion);
-            self.calls[at].source = None;
-            let crate_id = self.module(call.module).map(|info| info.crate_id);
+            self.set_source(at, None);
+            let crate_id = self.module(call.module).map(|info| return info.crate_id);
             let macros: Vec<Decl> = self.decls.get(&call.name).map_or_default(|decls| {
-                decls
+                return decls
                     .iter()
                     .copied()
                     .filter(|decl| {
-                        decl.kind == Kind::Macro
-                            && self.module(decl.module).map(|info| info.crate_id) == crate_id
+                        return decl.kind == Kind::Macro
+                            && self.module(decl.module).map(|info| return info.crate_id)
+                                == crate_id;
                     })
-                    .collect()
+                    .collect();
             });
             // A macro of the same file wins: serde has a second `crate_root` for docs.rs.
             let found = macros
                 .iter()
-                .find(|decl| decl.file == call.caller)
-                .or_else(|| macros.first())
+                .find(|decl| return decl.file == call.caller)
+                .or_else(|| return macros.first())
                 .copied();
             let decl = match found {
                 None => continue,
@@ -406,15 +489,18 @@ impl Index {
                 Some(path) => path,
             };
             // The text of the open document: the offsets of the macro come from it.
-            let items = texts(&path).and_then(|text| macro_items(&text, decl.start));
+            let items = texts(&path).and_then(|text| return macro_items(&text, decl.start));
             let items = match items {
                 None => continue,
                 Some(items) => items,
             };
-            if let Some(info) = self.files.get_mut(call.expansion.0 as usize) {
-                info.path = path;
+            match self.files.get_mut(to_usize(call.expansion.0)) {
+                None => {}
+                Some(info) => {
+                    info.path = path;
+                }
             }
-            self.calls[at].source = Some(decl.file);
+            self.set_source(at, Some(decl.file));
             let mut names = Vec::new();
             self.add_items(call.expansion, call.module, items, &mut names);
             self.set_names(call.expansion, names);
@@ -423,13 +509,19 @@ impl Index {
 
     /// A file for the items of one expansion. A free one is used again.
     fn expansion_file(&mut self, module: ModId) -> FileId {
-        if let Some(file) = self.free_files.pop() {
-            if let Some(info) = self.files.get_mut(file.0 as usize) {
-                info.module = module;
+        match self.free_files.pop() {
+            None => {}
+            Some(file) => {
+                match self.files.get_mut(to_usize(file.0)) {
+                    None => {}
+                    Some(info) => {
+                        info.module = module;
+                    }
+                }
+                return file;
             }
-            return file;
         }
-        let file = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        let file = FileId(to_u32(self.files.len()));
         self.files.push(FileInfo {
             expansion: true,
             module,
@@ -438,18 +530,24 @@ impl Index {
             removed: false,
             use_modules: Vec::new(),
         });
-        file
+        return file;
     }
 
     fn file_id(&mut self, path: &Path, module: ModId) -> FileId {
-        if let Some(file) = self.file(path) {
-            if let Some(info) = self.files.get_mut(file.0 as usize) {
-                info.module = module;
-                info.removed = false;
+        match self.file(path) {
+            None => {}
+            Some(file) => {
+                match self.files.get_mut(to_usize(file.0)) {
+                    None => {}
+                    Some(info) => {
+                        info.module = module;
+                        info.removed = false;
+                    }
+                }
+                return file;
             }
-            return file;
         }
-        let file = FileId(u32::try_from(self.files.len()).unwrap_or(u32::MAX));
+        let file = FileId(to_u32(self.files.len()));
         self.files.push(FileInfo {
             expansion: false,
             module,
@@ -459,39 +557,51 @@ impl Index {
             use_modules: Vec::new(),
         });
         self.file_by_path.insert(path.to_path_buf(), file);
-        file
+        return file;
     }
 
     /// The module of a file, from its layout. It creates the crate and the modules.
     fn file_module(&mut self, layout: &Layout) -> ModId {
         let root = self.crate_root(layout);
-        self.child_path(root, &layout.module_path)
+        return self.child_path(root, &layout.module_path);
     }
 
     /// Removes the entries of a file. Its modules stay: another file can use them.
     fn forget(&mut self, file: FileId) {
-        let names = match self.files.get_mut(file.0 as usize) {
+        let names = match self.files.get_mut(to_usize(file.0)) {
             None => return,
-            Some(info) => std::mem::take(&mut info.names),
+            Some(info) => mem::take(&mut info.names),
         };
         for name in names {
-            if let Some(decls) = self.decls.get_mut(&name) {
-                decls.retain(|decl| decl.file != file);
+            match self.decls.get_mut(&name) {
+                None => {}
+                Some(decls) => {
+                    decls.retain(|decl| return decl.file != file);
+                }
             }
-            if let Some(impls) = self.impls.get_mut(&name) {
-                impls.retain(|item| item.file != file);
+            match self.impls.get_mut(&name) {
+                None => {}
+                Some(impls) => {
+                    impls.retain(|item| return item.file != file);
+                }
             }
-            if let Some(occurrences) = self.occurrences.get_mut(&name) {
-                occurrences.retain(|(other, _)| *other != file);
+            match self.occurrences.get_mut(&name) {
+                None => {}
+                Some(occurrences) => {
+                    occurrences.retain(|(other, _)| return *other != file);
+                }
             }
         }
         let modules = self
             .files
-            .get_mut(file.0 as usize)
-            .map_or_default(|info| std::mem::take(&mut info.use_modules));
+            .get_mut(to_usize(file.0))
+            .map_or_default(|info| return mem::take(&mut info.use_modules));
         for module in modules {
-            if let Some(module) = self.modules.get_mut(module.0 as usize) {
-                module.uses.retain(|entry| entry.file != file);
+            match self.modules.get_mut(to_usize(module.0)) {
+                None => {}
+                Some(module) => {
+                    module.uses.retain(|entry| return entry.file != file);
+                }
             }
         }
     }
@@ -500,23 +610,23 @@ impl Index {
     fn macros_of(&self, file: FileId) -> Vec<Name> {
         let names = self
             .files
-            .get(file.0 as usize)
-            .map_or(&[][..], |info| &info.names);
-        names
+            .get(to_usize(file.0))
+            .map_or(&[][..], |info| return &info.names);
+        return names
             .iter()
             .copied()
             .filter(|name| {
-                self.decls.get(name).is_some_and(|decls| {
-                    decls
+                return self.decls.get(name).is_some_and(|decls| {
+                    return decls
                         .iter()
-                        .any(|decl| decl.kind == Kind::Macro && decl.file == file)
-                })
+                        .any(|decl| return decl.kind == Kind::Macro && decl.file == file);
+                });
             })
-            .collect()
+            .collect();
     }
 
-    fn new(declarations_only: bool) -> Index {
-        Index {
+    fn new(declarations_only: bool) -> Self {
+        return Self {
             calls: Vec::new(),
             crate_by_root: HashMap::new(),
             crates: Vec::new(),
@@ -529,11 +639,11 @@ impl Index {
             interner: Interner::default(),
             modules: Vec::new(),
             occurrences: HashMap::new(),
-        }
+        };
     }
 
     fn push_module(&mut self, name: Name, parent: Option<ModId>, crate_id: u32) -> ModId {
-        let id = ModId(u32::try_from(self.modules.len()).unwrap_or(u32::MAX));
+        let id = ModId(to_u32(self.modules.len()));
         self.modules.push(Module {
             children: Vec::new(),
             crate_id,
@@ -541,14 +651,27 @@ impl Index {
             parent,
             uses: Vec::new(),
         });
-        id
+        return id;
     }
 
     fn set_names(&mut self, file: FileId, mut names: Vec<Name>) {
-        names.sort_unstable_by_key(|name| name.0);
+        names.sort_unstable_by_key(|name| return name.0);
         names.dedup();
-        if let Some(info) = self.files.get_mut(file.0 as usize) {
-            info.names = names;
+        match self.files.get_mut(to_usize(file.0)) {
+            None => {}
+            Some(info) => {
+                info.names = names;
+            }
+        }
+    }
+
+    /// Keeps the file of the macro that a call expanded.
+    fn set_source(&mut self, at: usize, source: Option<FileId>) {
+        match self.calls.get_mut(at) {
+            None => {}
+            Some(call) => {
+                call.source = source;
+            }
         }
     }
 }
@@ -575,8 +698,8 @@ pub enum Kind {
 impl Kind {
     /// True for the declarations that a module holds, and a path can name.
     #[must_use]
-    pub fn is_item(self) -> bool {
-        !matches!(self, Kind::Field | Kind::Method | Kind::Variant)
+    pub const fn is_item(self) -> bool {
+        return !matches!(self, Self::Field | Self::Method | Self::Variant);
     }
 }
 
@@ -627,7 +750,7 @@ struct Call {
 }
 
 /// The state of the walk that collects the declarations of a file.
-struct Collect<'a> {
+struct Collect<'text> {
     calls: Vec<RawCall>,
     decls: Vec<RawDecl>,
     impls: Vec<RawImpl>,
@@ -636,7 +759,7 @@ struct Collect<'a> {
     owner: Option<String>,
     /// The offset of `text` in the file: a macro body is parsed alone.
     shift: u32,
-    text: &'a str,
+    text: &'text str,
     trait_name: Option<String>,
     uses: Vec<RawUse>,
 }
@@ -650,15 +773,29 @@ impl Collect<'_> {
         trait_name: Option<String>,
     ) {
         self.decls.push(RawDecl {
-            end: offset(name.end_byte()) + self.shift,
+            end: to_u32(name.end_byte()).saturating_add(self.shift),
             kind,
             modules: self.modules.clone(),
-            name: self.text.get(name.byte_range()).unwrap_or("").to_string(),
+            name: self.text.get(name.byte_range()).unwrap_or("").to_owned(),
             owner,
-            start: offset(name.start_byte()) + self.shift,
+            start: to_u32(name.start_byte()).saturating_add(self.shift),
             trait_name,
         });
     }
+}
+
+#[derive(Debug)]
+struct FileInfo {
+    /// True for the items of a macro expansion: their places are in the file of the macro.
+    expansion: bool,
+    module: ModId,
+    /// The names of the file: the index removes them when the file changes.
+    names: Vec<Name>,
+    path: PathBuf,
+    /// True for a file that is gone from the disk.
+    removed: bool,
+    /// The modules that hold the `use` items of the file.
+    use_modules: Vec<ModId>,
 }
 
 #[derive(Default)]
@@ -669,13 +806,14 @@ struct Interner {
 
 impl Interner {
     fn intern(&mut self, text: &str) -> Name {
-        if let Some(name) = self.ids.get(text) {
-            return *name;
+        match self.ids.get(text) {
+            None => {}
+            Some(name) => return *name,
         }
-        let name = Name(u32::try_from(self.names.len()).unwrap_or(u32::MAX));
+        let name = Name(to_u32(self.names.len()));
         self.names.push(text.into());
         self.ids.insert(text.into(), name);
-        name
+        return name;
     }
 }
 
@@ -742,23 +880,32 @@ pub fn flatten_use(
         }
         "scoped_use_list" => {
             let mut inner = prefix.to_vec();
-            if let Some(path) = node.child_by_field_name("path") {
-                inner.extend(segments(path, text));
+            match node.child_by_field_name("path") {
+                None => {}
+                Some(path) => {
+                    inner.extend(segments(path, text));
+                }
             }
-            if let Some(list) = node.child_by_field_name("list") {
-                flatten_use(list, text, &inner, out);
+            match node.child_by_field_name("list") {
+                None => {}
+                Some(list) => {
+                    flatten_use(list, text, &inner, out);
+                }
             }
         }
         "use_as_clause" => {
             let mut path = prefix.to_vec();
-            if let Some(inner) = node.child_by_field_name("path") {
-                path.extend(segments(inner, text));
+            match node.child_by_field_name("path") {
+                None => {}
+                Some(inner) => {
+                    path.extend(segments(inner, text));
+                }
             }
             strip_self(&mut path);
             let alias = node
                 .child_by_field_name("alias")
-                .and_then(|alias| text.get(alias.byte_range()));
-            out.push((alias.map(str::to_string), path));
+                .and_then(|alias| return text.get(alias.byte_range()));
+            out.push((alias.map(str::to_owned), path));
         }
         "use_list" => {
             for child in parse::children(node) {
@@ -767,8 +914,11 @@ pub fn flatten_use(
         }
         "use_wildcard" => {
             let mut path = prefix.to_vec();
-            if let Some(inner) = parse::children(node).first() {
-                path.extend(segments(*inner, text));
+            match parse::children(node).first() {
+                None => {}
+                Some(inner) => {
+                    path.extend(segments(*inner, text));
+                }
             }
             out.push((None, path));
         }
@@ -778,33 +928,47 @@ pub fn flatten_use(
 
 /// The `.rs` files of a folder. It skips the files that git ignores, and `target`.
 pub fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    ignore::WalkBuilder::new(dir)
-        .filter_entry(|entry| entry.file_name() != "target")
+    return ignore::WalkBuilder::new(dir)
+        .filter_entry(|entry| return entry.file_name() != "target")
         .build()
         .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter(|entry| {
+            return entry
+                .path()
+                .extension()
+                .is_some_and(|ext| return ext == "rs");
+        })
+        .filter(|entry| {
+            return entry
+                .metadata()
+                .is_ok_and(|metadata| return metadata.is_file());
+        })
         .map(ignore::DirEntry::into_path)
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .collect()
+        .collect();
 }
 
 /// The segments of a path node: `a::b::c` gives `a`, `b`, `c`.
 #[must_use]
 pub fn segments(node: Node<'_>, text: &str) -> Vec<String> {
     match node.kind() {
-        "generic_type" => node
-            .child_by_field_name("type")
-            .map_or_default(|inner| segments(inner, text)),
+        "generic_type" => {
+            return node
+                .child_by_field_name("type")
+                .map_or_default(|inner| return segments(inner, text));
+        }
         "scoped_identifier" | "scoped_type_identifier" => {
             let mut result = node
                 .child_by_field_name("path")
-                .map_or_default(|path| segments(path, text));
-            if let Some(name) = node.child_by_field_name("name") {
-                result.push(text.get(name.byte_range()).unwrap_or("").to_string());
+                .map_or_default(|path| return segments(path, text));
+            match node.child_by_field_name("name") {
+                None => {}
+                Some(name) => {
+                    result.push(text.get(name.byte_range()).unwrap_or("").to_owned());
+                }
             }
-            result
+            return result;
         }
-        _ => vec![text.get(node.byte_range()).unwrap_or("").to_string()],
+        _ => return vec![text.get(node.byte_range()).unwrap_or("").to_owned()],
     }
 }
 
@@ -824,8 +988,11 @@ fn collect_fields(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
         if field.kind() != "field_declaration" {
             continue;
         }
-        if let Some(name) = field.child_by_field_name("name") {
-            ctx.push(name, Kind::Field, Some(owner.to_string()), None);
+        match field.child_by_field_name("name") {
+            None => {}
+            Some(name) => {
+                ctx.push(name, Kind::Field, Some(owner.to_owned()), None);
+            }
         }
     }
 }
@@ -833,26 +1000,32 @@ fn collect_fields(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
 fn collect_impl(node: Node<'_>, ctx: &mut Collect<'_>) {
     let type_name = node
         .child_by_field_name("type")
-        .and_then(|item| parse::type_name(item, ctx.text))
-        .map(str::to_string);
+        .and_then(|item| return parse::type_name(item, ctx.text))
+        .map(str::to_owned);
     let trait_name = node
         .child_by_field_name("trait")
-        .and_then(|item| parse::type_name(item, ctx.text))
-        .map(str::to_string);
-    if let Some(type_name) = &type_name {
-        ctx.impls.push(RawImpl {
-            start: offset(node.start_byte()) + ctx.shift,
-            trait_name: trait_name.clone(),
-            type_name: type_name.clone(),
-        });
+        .and_then(|item| return parse::type_name(item, ctx.text))
+        .map(str::to_owned);
+    match &type_name {
+        None => {}
+        Some(type_name) => {
+            ctx.impls.push(RawImpl {
+                start: to_u32(node.start_byte()).saturating_add(ctx.shift),
+                trait_name: trait_name.clone(),
+                type_name: type_name.clone(),
+            });
+        }
     }
-    if let Some(body) = node.child_by_field_name("body") {
-        let saved = (
-            std::mem::replace(&mut ctx.owner, type_name),
-            std::mem::replace(&mut ctx.trait_name, trait_name),
-        );
-        collect(body, ctx);
-        (ctx.owner, ctx.trait_name) = saved;
+    match node.child_by_field_name("body") {
+        None => {}
+        Some(body) => {
+            let saved = (
+                mem::replace(&mut ctx.owner, type_name),
+                mem::replace(&mut ctx.trait_name, trait_name),
+            );
+            collect(body, ctx);
+            (ctx.owner, ctx.trait_name) = saved;
+        }
     }
 }
 
@@ -865,15 +1038,21 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
             // `name!();` at item level is a statement for tree-sitter.
             let call = parse::children(node)
                 .into_iter()
-                .find(|child| child.kind() == "macro_invocation");
-            if let Some(call) = call {
-                collect_macro_body(call, ctx);
+                .find(|child| return child.kind() == "macro_invocation");
+            match call {
+                None => {}
+                Some(call) => {
+                    collect_macro_body(call, ctx);
+                }
             }
             return;
         }
         "foreign_mod_item" => {
-            if let Some(body) = node.child_by_field_name("body") {
-                collect(body, ctx);
+            match node.child_by_field_name("body") {
+                None => {}
+                Some(body) => {
+                    collect(body, ctx);
+                }
             }
             return;
         }
@@ -894,15 +1073,18 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
         "trait_item" => Kind::Trait,
         "union_item" => Kind::Union,
         "use_declaration" => {
-            if let Some(argument) = node.child_by_field_name("argument") {
-                let mut parts = Vec::new();
-                flatten_use(argument, ctx.text, &[], &mut parts);
-                for (alias, path) in parts {
-                    ctx.uses.push(RawUse {
-                        alias,
-                        modules: ctx.modules.clone(),
-                        path,
-                    });
+            match node.child_by_field_name("argument") {
+                None => {}
+                Some(argument) => {
+                    let mut parts = Vec::new();
+                    flatten_use(argument, ctx.text, &[], &mut parts);
+                    for (alias, path) in parts {
+                        ctx.uses.push(RawUse {
+                            alias,
+                            modules: ctx.modules.clone(),
+                            path,
+                        });
+                    }
                 }
             }
             return;
@@ -913,26 +1095,35 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
         None => return,
         Some(name) => name,
     };
-    let name_text = ctx.text.get(name.byte_range()).unwrap_or("").to_string();
+    let name_text = ctx.text.get(name.byte_range()).unwrap_or("").to_owned();
     ctx.push(name, kind, ctx.owner.clone(), ctx.trait_name.clone());
     match kind {
+        Kind::Const
+        | Kind::Field
+        | Kind::Fn
+        | Kind::Macro
+        | Kind::Method
+        | Kind::Static
+        | Kind::TypeAlias
+        | Kind::Variant => {}
         Kind::Enum => collect_variants(node, &name_text, ctx),
-        Kind::Mod => {
-            if let Some(body) = node.child_by_field_name("body") {
+        Kind::Mod => match node.child_by_field_name("body") {
+            None => {}
+            Some(body) => {
                 ctx.modules.push(name_text);
                 collect(body, ctx);
                 ctx.modules.pop();
             }
-        }
+        },
         Kind::Struct | Kind::Union => collect_fields(node, &name_text, ctx),
-        Kind::Trait => {
-            if let Some(body) = node.child_by_field_name("body") {
+        Kind::Trait => match node.child_by_field_name("body") {
+            None => {}
+            Some(body) => {
                 let saved = (ctx.owner.replace(name_text), ctx.trait_name.take());
                 collect(body, ctx);
                 (ctx.owner, ctx.trait_name) = saved;
             }
-        }
-        _ => {}
+        },
     }
 }
 
@@ -941,12 +1132,12 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
 fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
     let tree_node = match parse::children(node)
         .into_iter()
-        .find(|child| child.kind() == "token_tree")
+        .find(|child| return child.kind() == "token_tree")
     {
         None => return,
         Some(tree_node) => tree_node,
     };
-    let start = tree_node.start_byte() + 1;
+    let start = tree_node.start_byte().saturating_add(1);
     let end = tree_node.end_byte().saturating_sub(1);
     let body = match ctx.text.get(start..end) {
         None => return,
@@ -955,12 +1146,15 @@ fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
     if body.trim().is_empty() {
         let name = node
             .child_by_field_name("macro")
-            .filter(|name| name.kind() == "identifier");
-        if let Some(name) = name.and_then(|name| ctx.text.get(name.byte_range())) {
-            ctx.calls.push(RawCall {
-                modules: ctx.modules.clone(),
-                name: name.to_string(),
-            });
+            .filter(|name| return name.kind() == "identifier");
+        match name.and_then(|name| return ctx.text.get(name.byte_range())) {
+            None => {}
+            Some(name) => {
+                ctx.calls.push(RawCall {
+                    modules: ctx.modules.clone(),
+                    name: name.to_owned(),
+                });
+            }
         }
         return;
     }
@@ -974,16 +1168,16 @@ fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
         impls: Vec::new(),
         modules: ctx.modules.clone(),
         owner: ctx.owner.clone(),
-        shift: ctx.shift + offset(start),
+        shift: ctx.shift.saturating_add(to_u32(start)),
         text: body,
         trait_name: ctx.trait_name.clone(),
         uses: Vec::new(),
     };
     collect(tree.root_node(), &mut inner);
-    let known: Vec<u32> = inner.decls.iter().map(|decl| decl.start).collect();
+    let known: Vec<u32> = inner.decls.iter().map(|decl| return decl.start).collect();
     for (keyword, name) in keyword_names(tree_node) {
-        let start = offset(name.start_byte());
-        if !known.contains(&start) {
+        let name_start = to_u32(name.start_byte()).saturating_add(ctx.shift);
+        if !known.contains(&name_start) {
             ctx.push(name, keyword, ctx.owner.clone(), None);
         }
     }
@@ -999,7 +1193,7 @@ fn collect_occurrences(node: Node<'_>, out: &mut Vec<(u32, u32)>) {
     loop {
         let current = cursor.node();
         if parse::is_identifier(current.kind()) {
-            out.push((offset(current.start_byte()), offset(current.end_byte())));
+            out.push((to_u32(current.start_byte()), to_u32(current.end_byte())));
         }
         if cursor.goto_first_child() || cursor.goto_next_sibling() {
             continue;
@@ -1025,8 +1219,8 @@ fn collect_variants(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
             None => continue,
             Some(name) => name,
         };
-        ctx.push(name, Kind::Variant, Some(owner.to_string()), None);
-        let variant_name = ctx.text.get(name.byte_range()).unwrap_or("").to_string();
+        ctx.push(name, Kind::Variant, Some(owner.to_owned()), None);
+        let variant_name = ctx.text.get(name.byte_range()).unwrap_or("").to_owned();
         collect_fields(variant, &variant_name, ctx);
     }
 }
@@ -1036,7 +1230,7 @@ fn kept_text(text: String, declarations_only: bool) -> String {
     if declarations_only {
         return String::new();
     }
-    text
+    return text;
 }
 
 /// The names after an item keyword at the top of a macro body: `bitflags! { pub struct Mode:
@@ -1044,10 +1238,10 @@ fn kept_text(text: String, declarations_only: bool) -> String {
 fn keyword_names(token_tree: Node<'_>) -> Vec<(Kind, Node<'_>)> {
     let mut cursor = token_tree.walk();
     let tokens: Vec<Node<'_>> = token_tree.children(&mut cursor).collect();
-    tokens
-        .windows(2)
-        .filter_map(|pair| {
-            let kind = match pair[0].kind() {
+    return tokens
+        .array_windows()
+        .filter_map(|[keyword, name]| {
+            let kind = match keyword.kind() {
                 "const" => Kind::Const,
                 "enum" => Kind::Enum,
                 "fn" => Kind::Fn,
@@ -1059,58 +1253,77 @@ fn keyword_names(token_tree: Node<'_>) -> Vec<(Kind, Node<'_>)> {
                 "union" => Kind::Union,
                 _ => return None,
             };
-            (pair[1].kind() == "identifier").then_some((kind, pair[1]))
+            return (name.kind() == "identifier").then_some((kind, *name));
         })
-        .collect()
+        .collect();
 }
 
 /// The items of the first rule of the `macro_rules!` whose name starts at an offset.
 fn macro_items(text: &str, name_start: u32) -> Option<Items> {
-    let tree = parse::parse(text)?;
-    let start = name_start as usize;
-    let definition = tree
+    let tree = match parse::parse(text) {
+        None => return None,
+        Some(tree) => tree,
+    };
+    let start = to_usize(name_start);
+    let definition = match tree
         .root_node()
-        .descendant_for_byte_range(start, start)?
-        .parent()?;
-    let rule = parse::children(definition)
+        .descendant_for_byte_range(start, start)
+        .and_then(|name| return name.parent())
+    {
+        None => return None,
+        Some(definition) => definition,
+    };
+    let rule = match parse::children(definition)
         .into_iter()
-        .find(|child| child.kind() == "macro_rule")?;
-    let body = rule.child_by_field_name("right")?;
-    let inner_start = body.start_byte() + 1;
-    let inner = text.get(inner_start..body.end_byte().saturating_sub(1))?;
-    let inner_tree = parse::parse(inner)?;
+        .find(|child| return child.kind() == "macro_rule")
+    {
+        None => return None,
+        Some(rule) => rule,
+    };
+    let body = match rule.child_by_field_name("right") {
+        None => return None,
+        Some(body) => body,
+    };
+    let inner_start = body.start_byte().saturating_add(1);
+    let inner = match text.get(inner_start..body.end_byte().saturating_sub(1)) {
+        None => return None,
+        Some(inner) => inner,
+    };
+    let inner_tree = match parse::parse(inner) {
+        None => return None,
+        Some(inner_tree) => inner_tree,
+    };
     let mut ctx = Collect {
         calls: Vec::new(),
         decls: Vec::new(),
         impls: Vec::new(),
         modules: Vec::new(),
         owner: None,
-        shift: offset(inner_start),
+        shift: to_u32(inner_start),
         text: inner,
         trait_name: None,
         uses: Vec::new(),
     };
     collect(inner_tree.root_node(), &mut ctx);
-    Some(Items {
+    return Some(Items {
         decls: ctx.decls,
         impls: ctx.impls,
         uses: ctx.uses,
-    })
-}
-
-fn offset(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+    });
 }
 
 /// `use a::{self}` names `a`: the `self` segment goes away.
 fn strip_self(path: &mut Vec<String>) {
-    if path.len() > 1 && path.last().is_some_and(|last| last == "self") {
+    if path.len() > 1 && path.last().is_some_and(|last| return last == "self") {
         path.pop();
     }
 }
 
 fn summarize(path: PathBuf, text: String, declarations_only: bool) -> Option<Summary> {
-    let tree = parse::parse(&text)?;
+    let tree = match parse::parse(&text) {
+        None => return None,
+        Some(tree) => tree,
+    };
     let mut ctx = Collect {
         calls: Vec::new(),
         decls: Vec::new(),
@@ -1123,29 +1336,31 @@ fn summarize(path: PathBuf, text: String, declarations_only: bool) -> Option<Sum
         uses: Vec::new(),
     };
     collect(tree.root_node(), &mut ctx);
-    let Collect {
-        calls,
-        decls,
-        impls,
-        uses,
-        ..
-    } = ctx;
+    let calls = ctx.calls;
+    let items = Items {
+        decls: ctx.decls,
+        impls: ctx.impls,
+        uses: ctx.uses,
+    };
     let mut occurrences = Vec::new();
     if !declarations_only {
         collect_occurrences(tree.root_node(), &mut occurrences);
     }
     let layout = layout::layout(&path);
-    Some(Summary {
+    return Some(Summary {
         calls,
-        items: Items { decls, impls, uses },
+        items,
         layout,
         occurrences,
         path,
         text: kept_text(text, declarations_only),
-    })
+    });
 }
 
 fn summarize_path(path: &Path, declarations_only: bool) -> Option<Summary> {
-    let text = std::fs::read_to_string(path).ok()?;
-    summarize(path.to_path_buf(), text, declarations_only)
+    let text = match fs::read_to_string(path).ok() {
+        None => return None,
+        Some(text) => text,
+    };
+    return summarize(path.to_path_buf(), text, declarations_only);
 }
