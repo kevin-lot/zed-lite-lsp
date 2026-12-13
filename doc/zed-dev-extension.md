@@ -5,8 +5,8 @@ rust-analyzer.
 
 ## 1. Install the extension
 
-Zed builds the extension to WebAssembly. It needs `rustup`: a Rust that mise installs alone is
-not sufficient for Zed.
+Zed builds the extension to WebAssembly. It needs `rustup`, with Rust 1.100 or later: a Rust that
+mise installs alone is not sufficient for Zed.
 
 1. In Zed, open the command palette and run `zed: extensions`.
 2. Click **Install Dev Extension**.
