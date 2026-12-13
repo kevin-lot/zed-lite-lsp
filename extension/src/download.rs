@@ -64,18 +64,30 @@ fn install(url: &str, file_name: &str) -> Result<()> {
     return Ok(());
 }
 
-/// The file names of the downloaded versions.
+/// The file names of the downloaded versions, the last download at the end.
 fn installed(dir: &Path) -> Vec<String> {
     let prefix = format!("{BINARY}-");
     let entries = match fs::read_dir(dir) {
         Err(_) => return Vec::new(),
         Ok(entries) => entries,
     };
-    return entries
+    let mut files: Vec<_> = entries
         .filter_map(|entry| return entry.ok())
-        .filter_map(|entry| return entry.file_name().into_string().ok())
-        .filter(|name| return name.starts_with(&prefix))
+        .filter_map(|entry| {
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| return metadata.modified())
+                .ok();
+            return entry
+                .file_name()
+                .into_string()
+                .ok()
+                .map(|name| return (modified, name));
+        })
+        .filter(|(_, name)| return name.starts_with(&prefix))
         .collect();
+    files.sort();
+    return files.into_iter().map(|(_, name)| return name).collect();
 }
 
 /// The file name of the last version, after its download if it is new.
@@ -112,6 +124,8 @@ fn update(id: &LanguageServerId, asset_name: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
 
     #[test]
@@ -126,6 +140,21 @@ mod tests {
     fn asset_name_without_release() {
         let error = asset_name(Os::Mac, Architecture::Aarch64).unwrap_err();
         assert!(error.contains("cargo install"), "{error}");
+    }
+
+    #[test]
+    fn installed_ends_with_the_last_download() {
+        let dir = tempfile::tempdir().unwrap();
+        // As text, v0.9.0 comes after v0.10.0.
+        for (name, seconds) in [("zed-lite-lsp-v0.10.0", 2), ("zed-lite-lsp-v0.9.0", 1)] {
+            let file = fs::File::create(dir.path().join(name)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+        assert_eq!(
+            installed(dir.path()),
+            ["zed-lite-lsp-v0.9.0", "zed-lite-lsp-v0.10.0"]
+        );
     }
 
     #[test]

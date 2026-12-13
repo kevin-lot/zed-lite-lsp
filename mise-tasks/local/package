@@ -2,10 +2,16 @@
 #MISE description="Build the file of the release in dist/: the server for Linux, which the Zed extension downloads"
 set -o errexit -o nounset -o pipefail
 
-# The name that extension/src/lib.rs looks for in the release.
+# The name that extension/src/download.rs looks for in the release.
 readonly TARGET="x86_64-unknown-linux-gnu"
 
-version="$(git describe --match 'v[0-9]*.[0-9]*.[0-9]*' --tags)"
+# hardening:create-release takes the highest release tag of the commit: the server prints the same.
+# A tag with a hyphen (v1.0.0-rc1) is not a release. grep fails when the commit has no release tag.
+version="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --points-at HEAD --sort=version:refname \
+  | { grep --invert-match -e - || true; } | tail --lines=1)"
+if [[ -z "${version}" ]]; then
+  version="$(git describe --exclude '*-*' --match 'v[0-9]*.[0-9]*.[0-9]*' --tags)"
+fi
 ZED_LITE_LSP_VERSION="${version#v}" cargo build --locked --package zed-lite-lsp --release --target "${TARGET}"
 rm --force --recursive dist
 mkdir dist

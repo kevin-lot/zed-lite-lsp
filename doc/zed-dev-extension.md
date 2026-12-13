@@ -34,8 +34,9 @@ memory gain is lost.
 
 ## 3. Choose the server
 
-On Linux x86-64, there is nothing to do: the extension downloads the server of the last release,
-and looks for a new release each time that the server starts.
+On Linux x86-64 with glibc 2.34 or later (Fedora 35, Ubuntu 22.04, Debian 12), there is nothing to
+do: the extension downloads the server of the last release, and looks for a new release each time
+that the server starts.
 
 On another computer, or to use your own build, install the server:
 
