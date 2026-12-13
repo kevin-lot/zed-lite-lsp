@@ -188,6 +188,27 @@ impl<'world> Resolver<'world> {
         return self.steps.get() >= MAX_STEPS;
     }
 
+    /// True when only the block of a declaration can name it. An `impl` in a block can be for a
+    /// type of the module: its items are visible outside the block.
+    pub fn is_confined(&self, src: Src, decl: &Decl) -> bool {
+        if !decl.in_block {
+            return false;
+        }
+        if decl.owner.is_none() || matches!(decl.kind, Kind::Field | Kind::Variant) {
+            return true;
+        }
+        let ctx = match self.ctx(src, decl.file) {
+            None => return false,
+            Some(ctx) => ctx,
+        };
+        let owner = name_node(&ctx, decl.start, decl.end)
+            .and_then(|name| return self.self_item(&ctx, name));
+        return match owner {
+            None | Some(Res::Local(_) | Res::Module(..)) => false,
+            Some(Res::Item(_, owner)) => owner.in_block,
+        };
+    }
+
     /// The child module that a `mod name;` item declares.
     pub fn mod_item_target(&self, ctx: &Ctx, name: Node<'_>) -> Option<Res> {
         let module = match self.module_at(ctx, name) {
@@ -364,8 +385,8 @@ impl<'world> Resolver<'world> {
             .iter()
             .filter(|decl| {
                 return kinds.contains(&decl.kind)
-                    && is_visible(ctx, node, decl)
-                    && package_of(decl.module).as_ref() == Some(&package);
+                    && package_of(decl.module).as_ref() == Some(&package)
+                    && (!self.is_confined(ctx.src, decl) || in_same_function(ctx, node, decl));
             })
             .map(|decl| return Res::Item(ctx.src, *decl))
             .collect();
@@ -2122,6 +2143,21 @@ fn impl_at(ctx: &Ctx, start: u32) -> Option<Node<'_>> {
     return None;
 }
 
+/// True when the outermost function or constant around a node also holds a declaration.
+fn in_same_function(ctx: &Ctx, node: Node<'_>, decl: &Decl) -> bool {
+    let mut outermost = None;
+    let mut current = node.parent();
+    while let Some(scope) = current {
+        if matches!(scope.kind(), "const_item" | "function_item" | "static_item") {
+            outermost = Some(scope);
+        }
+        current = scope.parent();
+    }
+    return decl.file == ctx.file
+        && outermost
+            .is_some_and(|scope| return scope.byte_range().contains(&to_usize(decl.start)));
+}
+
 /// True when an identifier is a new binding of a pattern, not a reference.
 fn is_binding(ctx: &Ctx, node: Node<'_>) -> bool {
     if ctx.parsed.text_of(node).starts_with(char::is_uppercase) {
@@ -2154,24 +2190,6 @@ fn is_member(ctx: &Ctx, item: &Decl, member: &Decl) -> bool {
     return member.file == item.file
         && declaration_node(ctx, item)
             .is_some_and(|node| return node.byte_range().contains(&to_usize(member.start)));
-}
-
-/// False for an item in a block of another function: no value of its type gets out.
-fn is_visible(ctx: &Ctx, node: Node<'_>, decl: &Decl) -> bool {
-    if !decl.in_block {
-        return true;
-    }
-    let mut outermost = None;
-    let mut current = node.parent();
-    while let Some(scope) = current {
-        if matches!(scope.kind(), "const_item" | "function_item" | "static_item") {
-            outermost = Some(scope);
-        }
-        current = scope.parent();
-    }
-    return decl.file == ctx.file
-        && outermost
-            .is_some_and(|scope| return scope.byte_range().contains(&to_usize(decl.start)));
 }
 
 fn item_name<'ctx>(ctx: &'ctx Ctx, item: Node<'_>) -> Option<&'ctx str> {

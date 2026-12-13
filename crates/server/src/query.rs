@@ -245,7 +245,11 @@ fn usages(resolver: &Resolver<'_>, targets: &[Res], include_declaration: bool) -
         .iter()
         .filter_map(|def| return def_name(resolver, *def))
         .collect();
-    let only_locals = all.iter().all(|res| matches!(res, Res::Local(_)));
+    let only_locals = all.iter().all(|res| match res {
+        Res::Item(item_src, decl) => return resolver.is_confined(*item_src, decl),
+        Res::Local(_) => return true,
+        Res::Module(..) => return false,
+    });
     let local_files: HashSet<_> = defs.iter().map(|def| return def.file).collect();
     let mut found = Vec::new();
     for name in &names {

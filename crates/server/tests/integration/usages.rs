@@ -137,6 +137,21 @@ fn rename_of_a_field_in_a_function_leaves_the_other_functions_alone() {
     );
 }
 
+/// The other file uses the budget of a request: the rename must not read it.
+#[test]
+fn rename_of_a_method_in_a_function_reads_only_its_file() {
+    let calls = ".next()".repeat(10);
+    let mut code = "//- src/lib.rs\nmod other; fn f() { struct L; impl L { fn ne<ref>xt(&self) {} } L.next(); }\n//- src/other.rs\nstruct S; impl S { fn next(&self) -> S { S } }\n".to_owned();
+    for number in 0..2_000_u32 {
+        writeln!(code, "fn f{number}(s: S) {{ s{calls}; }}").unwrap();
+    }
+    let fixture = Fixture::new(&code);
+    assert_eq!(
+        text_of(&fixture.renamed("follow"), "src/lib.rs"),
+        "mod other; fn f() { struct L; impl L { fn follow(&self) {} } L.follow(); }"
+    );
+}
+
 #[test]
 fn rename_of_a_trait_method_renames_the_implementation_in_a_function() {
     let fixture = Fixture::new(
