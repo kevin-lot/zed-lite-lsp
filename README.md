@@ -24,18 +24,14 @@ One process for each Zed window. Measured with two projects open (51 + 2 files):
 
 ## Install
 
-You need Rust 1.100 or later ([mise](https://mise.jdx.dev) installs it: `mise install`).
-
-```bash
-cargo install --locked --path crates/server
-```
-
-Then install the Zed extension of `extension/` as a dev extension, and turn off rust-analyzer
-for Rust. The steps are in [doc/DOC.md](doc/DOC.md).
+Clone this repository, install the Zed extension of `extension/` as a dev extension, and turn off
+rust-analyzer for Rust. On Linux x86-64, the extension downloads the server of the last release.
+The steps, and the other computers, are in [doc/DOC.md](doc/DOC.md).
 
 ## Run
 
-Zed starts the server. You can also use the command line:
+Zed starts the server. You can also use the command line, after
+`cargo install --locked --path crates/server`:
 
 ```bash
 zed-lite-lsp definition src/main.rs:12:8
@@ -46,11 +42,11 @@ zed-lite-lsp index --walk ~/project-a ~/project-b
 ## Develop
 
 ```bash
-mise run check
+mise run local:check
 ```
 
 It checks the format, the coding rules, clippy, the tests, the shell scripts and the workflows.
-It also lints the extension for `wasm32-wasip2`.
+It also lints the extension for `wasm32-wasip2`. Each merge to `main` publishes a release.
 
 ## License
 

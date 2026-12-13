@@ -85,4 +85,5 @@ unsafe_code = "forbid"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.100"
-version = "0.1.0"
+# The version of a release comes from its git tag (mise-tasks/local/package).
+version = "0.0.0"

@@ -23,10 +23,10 @@ network:
   allowed:
     # The releases of the mise tools (mise latest).
     - api.github.com
-    # The OSV advisories (mise run audit).
+    # The OSV advisories (mise run hardening:audit).
     - api.osv.dev
     - defaults
-    # The downloads of the mise tools, and the tasks of Hardening (mise run check).
+    # The downloads of the mise tools, and the tasks of Hardening (mise run local:check).
     - github
     - rust
 on:
@@ -77,8 +77,8 @@ tools:
     - "mise install"
     - "mise latest:*"
     - "mise lock --platform linux-x64"
-    - "mise run audit"
-    - "mise run check"
+    - "mise run hardening:audit"
+    - "mise run local:check"
     - "mise run hardening:check-code"
   edit:
   # The time limit of a command, in seconds. The default is 60: too short for the check.
@@ -105,15 +105,15 @@ its parts one at a time.
 
    Before you change code, read `/tmp/gh-aw/agent/apply-guidelines.md`, the coding rules, and
    follow them. The task `hardening:fix-code` does not run here: fix each finding of
-   `mise run check` yourself.
+   `mise run local:check` yourself.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
    than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml and
    extension/Cargo.toml: major.minor only). Run `mise lock --platform linux-x64` (the checksums
-   of mise.lock), then `mise install`, then `mise run check` until it passes (new lints). Commit
-   each tool, with mise.toml and mise.lock, with the message "build(deps): <tool> <version>".
+   of mise.lock), then `mise install`, then `mise run local:check` until it passes (new lints).
+   Commit each tool, with mise.toml and mise.lock, with the message "build(deps): <tool> <version>".
 3. Run `cargo update`, for the server and for the extension. If a Cargo.lock changes, run
-   `mise run check`. When it passes, commit with the message "build(deps): update the dependencies to
-   their compatible versions".
+   `mise run local:check`. When it passes, commit with the message "build(deps): update the
+   dependencies to their compatible versions".
 4. Run `cargo update --dry-run --verbose`, for the server and for the extension. Each
    line "Unchanged <crate> … (available: …)" whose crate is in `crates/server/Cargo.toml` or
    `extension/Cargo.toml` is a major update. Do them one at a time (crates of one family, like
@@ -121,14 +121,14 @@ its parts one at a time.
    - Change the version in the Cargo.toml.
    - Read the changes of the crate in its source under ~/.cargo/registry (CHANGELOG, renamed
      items) and fix the code.
-   - Run `mise run check` until it passes. Add a test when the behaviour can change.
+   - Run `mise run local:check` until it passes. Add a test when the behaviour can change.
    - Commit with the message "build(deps): <crate> <version>" and a body that tells what
      changed in the code.
    - If you cannot make the check pass, undo this dependency (git checkout) and go on with the
      next one.
-5. Run `mise run audit`. For each vulnerability that has a fixed version, update the crate
+5. Run `mise run hardening:audit`. For each vulnerability that has a fixed version, update the crate
    (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
-   `mise run check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
+   `mise run local:check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
    Do not add an accepted advisory. Do not change an `effectiveUntil` date.
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the

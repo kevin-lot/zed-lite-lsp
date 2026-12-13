@@ -1,8 +1,8 @@
 # Keys are in alphabetical order, except: `jobs` is the last top-level key, and a job comes after
 # the jobs in its needs. Steps keep their execution order.
 
-# A new push to a pull request stops its old run. Each run of `main` has its own group: GitHub
-# keeps only one pending run in a group, and a new pending run replaces it.
+# A new push to a pull request stops its old run. Each release has its own group: release.yml
+# puts the releases in a queue.
 concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: >-
@@ -20,8 +20,8 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  # release.yml calls it for each commit of main.
+  workflow_call:
 
 # Read only, whatever the default of the repository.
 permissions:
@@ -37,12 +37,12 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          install_args: osv-scanner
+          install: false
       - env:
-          # Without it, `mise run` installs all the other tools of mise.toml.
-          MISE_TASK_RUN_AUTO_INSTALL: false
+          # Only the tool of this task: without it, `mise run` installs all the tools of mise.toml.
+          MISE_ENABLE_TOOLS: osv-scanner
         name: Audit
-        run: mise run audit
+        run: mise run hardening:audit
     timeout-minutes: 10
 
   check:
@@ -64,14 +64,36 @@ jobs:
             target
           restore-keys: cargo-
       - name: Check
-        run: mise run check
+        run: mise run local:check
     timeout-minutes: 45
+
+  # The file of the release. A pull request makes it too: an error shows before the merge.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history, tags included: the version comes from the last release tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # No cache: the file comes only from this commit.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          cache: false
+      - name: Package
+        run: mise run local:package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: dist-linux
+          path: dist/*
+    timeout-minutes: 30
 
   # The only check that the ruleset of main needs, so a new job needs no change of the ruleset.
   # It always runs and fails if a job did not pass: a skipped required check counts as a pass.
   check-all-jobs:
     if: always()
-    needs: [audit, check]
+    needs: [audit, check, package]
     runs-on: ubuntu-latest
     steps:
       - env:

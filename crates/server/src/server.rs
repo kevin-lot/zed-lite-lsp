@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::VERSION;
 use crate::console::{self, Elapsed};
 use crate::line_index::LineIndex;
 use crate::offset::to_usize;
@@ -304,7 +305,7 @@ pub fn serve(connection: &Connection) -> ServerResult {
         .is_some_and(|encodings| return encodings.contains(&PositionEncodingKind::UTF8));
     let result = json!({
         "capabilities": capabilities(utf8),
-        "serverInfo": { "name": "zed-lite-lsp", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": "zed-lite-lsp", "version": VERSION },
     });
     let watch = params
         .capabilities

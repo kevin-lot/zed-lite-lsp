@@ -1,4 +1,6 @@
 /target
+# The file of the release (mise run local:package)
+/dist/
 /extension/target
 /extension/extension.wasm
 

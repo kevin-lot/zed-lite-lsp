@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use tree_sitter::Node;
+use zed_lite_lsp::VERSION;
 use zed_lite_lsp::console::{self, Elapsed};
 use zed_lite_lsp::index;
 use zed_lite_lsp::offset::to_usize;
@@ -226,7 +227,7 @@ fn run(args: &[String]) -> io::Result<ExitCode> {
     };
     match command.as_str() {
         "--version" => {
-            let version = format!("zed-lite-lsp {}", env!("CARGO_PKG_VERSION"));
+            let version = format!("zed-lite-lsp {VERSION}");
             return console::print(&version).map(|()| return ExitCode::SUCCESS);
         }
         "definition" | "references" => return at_place(command, rest),
