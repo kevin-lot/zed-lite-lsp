@@ -1,0 +1,2 @@
+//- src/lib.rs
+trait Tr { fn m(&self); } fn f() { struct S; impl Tr for S { fn <def>m(&self) {} } S.<ref>m(); }

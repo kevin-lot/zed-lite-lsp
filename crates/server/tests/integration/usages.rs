@@ -126,6 +126,64 @@ fn rename_local_keeps_other_bindings() {
 }
 
 #[test]
+fn rename_of_a_field_in_a_function_leaves_the_other_functions_alone() {
+    let other = "fn g() { struct S { val: u8 } let s = S { val: 1 }; s.val; }";
+    let fixture = Fixture::new(&format!(
+        "fn f() {{ struct S {{ va<ref>l: u8 }} let s = S {{ val: 1 }}; s.val; }} {other}"
+    ));
+    assert_eq!(
+        text_of(&fixture.renamed("value"), "src/lib.rs"),
+        format!("fn f() {{ struct S {{ value: u8 }} let s = S {{ value: 1 }}; s.value; }} {other}")
+    );
+}
+
+/// The other file uses the budget of a request: the rename must not read it.
+#[test]
+fn rename_of_a_method_in_a_function_reads_only_its_file() {
+    let calls = ".next()".repeat(10);
+    let mut code = "//- src/lib.rs\nmod other; fn f() { struct L; impl L { fn ne<ref>xt(&self) {} } L.next(); }\n//- src/other.rs\nstruct S; impl S { fn next(&self) -> S { S } }\n".to_owned();
+    for number in 0..2_000_u32 {
+        writeln!(code, "fn f{number}(s: S) {{ s{calls}; }}").unwrap();
+    }
+    let fixture = Fixture::new(&code);
+    assert_eq!(
+        text_of(&fixture.renamed("follow"), "src/lib.rs"),
+        "mod other; fn f() { struct L; impl L { fn follow(&self) {} } L.follow(); }"
+    );
+}
+
+/// Each usage sees all the mocks: their visibility must be computed once.
+#[test]
+fn rename_of_a_method_with_many_mocks_stays_in_the_budget() {
+    let mut code = "struct S; impl S { fn ca<ref>ll(&self) {} }\n".to_owned();
+    for number in 0..450_u32 {
+        writeln!(
+            code,
+            "fn mock{number}() {{ struct M; impl M {{ fn call(&self) {{}} }} }}"
+        )
+        .unwrap();
+    }
+    for number in 0..500_u32 {
+        writeln!(code, "fn f{number}() {{ let h = |x| x.call(); }}").unwrap();
+    }
+    let files = Fixture::new(&code).renamed("run");
+    let text = text_of(&files, "src/lib.rs");
+    assert_eq!(text.matches("x.run()").count(), 500);
+    assert_eq!(text.matches("fn call").count(), 450);
+}
+
+#[test]
+fn rename_of_a_trait_method_renames_the_implementation_in_a_function() {
+    let fixture = Fixture::new(
+        "trait Tr { fn r<ref>un(&self); } fn f() { struct S; impl Tr for S { fn run(&self) {} } S.run(); }",
+    );
+    assert_eq!(
+        text_of(&fixture.renamed("start"), "src/lib.rs"),
+        "trait Tr { fn start(&self); } fn f() { struct S; impl Tr for S { fn start(&self) {} } S.start(); }"
+    );
+}
+
+#[test]
 fn rename_of_an_associated_const_from_its_implementation() {
     let fixture = Fixture::new(
         "trait Tr { const N: u8; }\nstruct S;\nimpl Tr for S { const <ref>N: u8 = 1; }\nfn f() { S::N; }",

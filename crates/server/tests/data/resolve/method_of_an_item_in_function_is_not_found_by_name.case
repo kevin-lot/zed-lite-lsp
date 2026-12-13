@@ -1,0 +1,2 @@
+//- src/lib.rs
+struct T; impl T { fn <def>m(&self) {} } fn f() { struct S; impl S { fn m(&self) {} } } fn g() { let h = |x| x.<ref>m(); }

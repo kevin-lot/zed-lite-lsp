@@ -1,0 +1,2 @@
+//- src/lib.rs
+fn f() { struct S { <def>a: u8 } let s = S { a: 1 }; s.<ref>a; }

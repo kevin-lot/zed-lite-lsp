@@ -62,6 +62,10 @@ the offset of each identifier. It skips the files that git ignores, and `target/
 `Index::build` parses the files on 8 threads at most, then merges the summaries on one thread.
 Each index has its own interner: the names of two indexes compare as strings.
 
+For a root, the index also keeps the items in the function bodies and in the values of the
+constants (`Decl::in_block`). A lookup in a module ignores them: only their block can name them. An
+`impl` in a block applies to its type everywhere, as in Rust.
+
 A change to a file (`didChange`, or the file watcher) replaces the summary of this file only.
 The index expands a macro called without arguments again only when the file of the call or the file
 of the macro changes. Each call keeps its items in its own expansion file: a change removes them,

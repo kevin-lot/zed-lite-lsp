@@ -16,6 +16,20 @@ use crate::layout::{self, Layout};
 use crate::offset::{to_u32, to_usize};
 use crate::parse;
 
+/// The items that the index takes from a block. A `use` item or a macro of a block would be
+/// visible in all the module.
+const BLOCK_ITEMS: &[&str] = &[
+    "const_item",
+    "enum_item",
+    "function_item",
+    "impl_item",
+    "static_item",
+    "struct_item",
+    "trait_item",
+    "type_item",
+    "union_item",
+];
+
 /// The text of a file: the open document, or the file on disk.
 pub type Texts<'text> = dyn Fn(&Path) -> Option<String> + 'text;
 
@@ -35,6 +49,9 @@ pub struct Decl {
     /// The end of the name, in bytes.
     pub end: u32,
     pub file: FileId,
+    /// True for an item in a block, and for its members. `Resolver::is_confined` tells if the
+    /// block is the only place that can name it.
+    pub in_block: bool,
     pub kind: Kind,
     pub module: ModId,
     pub name: Name,
@@ -59,12 +76,12 @@ pub struct ImplRef {
 }
 
 pub struct Index {
-    /// The macros called without arguments at item level. The index expands them again after
-    /// each change.
+    /// The macros called without arguments at item level. A change to the file of the call or of
+    /// the macro expands the macro again.
     calls: Vec<Call>,
     crate_by_root: HashMap<PathBuf, u32>,
     crates: Vec<CrateInfo>,
-    /// True for a dependency: no occurrences, no items in function bodies.
+    /// True for a dependency: no occurrences, no items in blocks.
     declarations_only: bool,
     decls: HashMap<Name, Vec<Decl>>,
     file_by_path: HashMap<PathBuf, FileId>,
@@ -329,6 +346,7 @@ impl Index {
             let decl = Decl {
                 end: raw.end,
                 file,
+                in_block: raw.in_block,
                 kind: raw.kind,
                 module: decl_module,
                 name,
@@ -751,9 +769,13 @@ struct Call {
 
 /// The state of the walk that collects the declarations of a file.
 struct Collect<'text> {
+    /// True when the walk goes into the function bodies and the values of the constants.
+    blocks: bool,
     calls: Vec<RawCall>,
     decls: Vec<RawDecl>,
     impls: Vec<RawImpl>,
+    /// True in a function body or in the value of a constant.
+    in_block: bool,
     /// The inline modules around the node.
     modules: Vec<String>,
     owner: Option<String>,
@@ -774,6 +796,7 @@ impl Collect<'_> {
     ) {
         self.decls.push(RawDecl {
             end: to_u32(name.end_byte()).saturating_add(self.shift),
+            in_block: self.in_block,
             kind,
             modules: self.modules.clone(),
             name: self.text.get(name.byte_range()).unwrap_or("").to_owned(),
@@ -832,6 +855,7 @@ struct RawCall {
 
 struct RawDecl {
     end: u32,
+    in_block: bool,
     kind: Kind,
     modules: Vec<String>,
     name: String,
@@ -972,11 +996,51 @@ pub fn segments(node: Node<'_>, text: &str) -> Vec<String> {
     }
 }
 
+/// The outermost items under a node. The walk has no recursion: an expression can be very deep.
+fn block_items(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut found = Vec::new();
+    let mut cursor = node.walk();
+    loop {
+        let current = cursor.node();
+        let is_item = BLOCK_ITEMS.contains(&current.kind());
+        if is_item {
+            found.push(current);
+        }
+        // An inline module is not walked: its names would go into the module of the file.
+        let is_leaf = is_item || current.kind() == "mod_item";
+        if (!is_leaf && cursor.goto_first_child()) || cursor.goto_next_sibling() {
+            continue;
+        }
+        loop {
+            if !cursor.goto_parent() {
+                return found;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+}
+
 /// Collects the declarations of a node and of its children.
 fn collect(node: Node<'_>, ctx: &mut Collect<'_>) {
     for child in parse::children(node) {
         collect_item(child, ctx);
     }
+}
+
+/// Collects the items in the blocks of a function body or of the value of a constant.
+fn collect_block(body: Option<Node<'_>>, ctx: &mut Collect<'_>) {
+    let body = match body {
+        Some(body) if ctx.blocks => body,
+        Some(_) | None => return,
+    };
+    let saved = (ctx.in_block, ctx.owner.take(), ctx.trait_name.take());
+    ctx.in_block = true;
+    for item in block_items(body) {
+        collect_item(item, ctx);
+    }
+    (ctx.in_block, ctx.owner, ctx.trait_name) = saved;
 }
 
 fn collect_fields(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
@@ -1034,6 +1098,7 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
         "associated_type" | "type_item" => Kind::TypeAlias,
         "const_item" => Kind::Const,
         "enum_item" => Kind::Enum,
+        "expression_statement" | "macro_invocation" if ctx.in_block => return,
         "expression_statement" => {
             // `name!();` at item level is a statement for tree-sitter.
             let call = parse::children(node)
@@ -1098,15 +1163,10 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
     let name_text = ctx.text.get(name.byte_range()).unwrap_or("").to_owned();
     ctx.push(name, kind, ctx.owner.clone(), ctx.trait_name.clone());
     match kind {
-        Kind::Const
-        | Kind::Field
-        | Kind::Fn
-        | Kind::Macro
-        | Kind::Method
-        | Kind::Static
-        | Kind::TypeAlias
-        | Kind::Variant => {}
+        Kind::Const | Kind::Static => collect_block(node.child_by_field_name("value"), ctx),
         Kind::Enum => collect_variants(node, &name_text, ctx),
+        Kind::Field | Kind::Macro | Kind::TypeAlias | Kind::Variant => {}
+        Kind::Fn | Kind::Method => collect_block(node.child_by_field_name("body"), ctx),
         Kind::Mod => match node.child_by_field_name("body") {
             None => {}
             Some(body) => {
@@ -1163,9 +1223,11 @@ fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
         Some(tree) => tree,
     };
     let mut inner = Collect {
+        blocks: false,
         calls: Vec::new(),
         decls: Vec::new(),
         impls: Vec::new(),
+        in_block: false,
         modules: ctx.modules.clone(),
         owner: ctx.owner.clone(),
         shift: ctx.shift.saturating_add(to_u32(start)),
@@ -1294,9 +1356,11 @@ fn macro_items(text: &str, name_start: u32) -> Option<Items> {
         Some(inner_tree) => inner_tree,
     };
     let mut ctx = Collect {
+        blocks: false,
         calls: Vec::new(),
         decls: Vec::new(),
         impls: Vec::new(),
+        in_block: false,
         modules: Vec::new(),
         owner: None,
         shift: to_u32(inner_start),
@@ -1325,9 +1389,11 @@ fn summarize(path: PathBuf, text: String, declarations_only: bool) -> Option<Sum
         Some(tree) => tree,
     };
     let mut ctx = Collect {
+        blocks: !declarations_only,
         calls: Vec::new(),
         decls: Vec::new(),
         impls: Vec::new(),
+        in_block: false,
         modules: Vec::new(),
         owner: None,
         shift: 0,
