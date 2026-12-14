@@ -102,6 +102,17 @@ impl State {
         }
     }
 
+    fn close(&mut self, notification: Notification) {
+        let path = read::<DidCloseTextDocument>(notification)
+            .and_then(|closed| return uri_to_path(&closed.text_document.uri));
+        match path {
+            None => {}
+            Some(path) => {
+                self.world.close(&path);
+            }
+        }
+    }
+
     fn definition(&self, params: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
         let (path, offset) = self
             .offset(&params.text_document_position_params)
@@ -150,22 +161,7 @@ impl State {
 
     fn notify(&mut self, notification: Notification) {
         match notification.method.as_str() {
-            DidChangeTextDocument::METHOD => match read::<DidChangeTextDocument>(notification) {
-                None => {}
-                Some(changed) => {
-                    let text = changed
-                        .content_changes
-                        .into_iter()
-                        .last()
-                        .map(|change| return change.text);
-                    match (uri_to_path(&changed.text_document.uri), text) {
-                        (None, _) | (_, None) => {}
-                        (Some(path), Some(text)) => {
-                            self.world.open(&path, text);
-                        }
-                    }
-                }
-            },
+            DidChangeTextDocument::METHOD => self.open(changed_text(notification)),
             DidChangeWatchedFiles::METHOD => {
                 for change in read::<DidChangeWatchedFiles>(notification)
                     .map_or_default(|changed| return changed.changes)
@@ -182,24 +178,8 @@ impl State {
                     }
                 }
             }
-            DidCloseTextDocument::METHOD => match read::<DidCloseTextDocument>(notification) {
-                None => {}
-                Some(document) => match uri_to_path(&document.text_document.uri) {
-                    None => {}
-                    Some(path) => {
-                        self.world.close(&path);
-                    }
-                },
-            },
-            DidOpenTextDocument::METHOD => match read::<DidOpenTextDocument>(notification) {
-                None => {}
-                Some(document) => match uri_to_path(&document.text_document.uri) {
-                    None => {}
-                    Some(path) => {
-                        self.world.open(&path, document.text_document.text);
-                    }
-                },
-            },
+            DidCloseTextDocument::METHOD => self.close(notification),
+            DidOpenTextDocument::METHOD => self.open(opened_text(notification)),
             _ => {}
         }
     }
@@ -212,6 +192,16 @@ impl State {
             .offset(&text, params.position)
             .or_none()?;
         return Some((path, offset));
+    }
+
+    /// Gives the text of the editor to the index.
+    fn open(&mut self, document: Option<(PathBuf, String)>) {
+        match document {
+            None => {}
+            Some((path, text)) => {
+                self.world.open(&path, text);
+            }
+        }
     }
 
     fn prepare_rename(&self, params: &TextDocumentPositionParams) -> Option<Range> {
@@ -387,6 +377,14 @@ fn capabilities(utf8: bool) -> ServerCapabilities {
     };
 }
 
+/// The file and the new text of a change: the client sends the full text.
+fn changed_text(notification: Notification) -> Option<(PathBuf, String)> {
+    let changed = read::<DidChangeTextDocument>(notification).or_none()?;
+    let path = uri_to_path(&changed.text_document.uri).or_none()?;
+    let change = changed.content_changes.into_iter().last().or_none()?;
+    return Some((path, change.text));
+}
+
 const fn encoding(utf8: bool) -> PositionEncodingKind {
     if utf8 {
         return PositionEncodingKind::UTF8;
@@ -405,6 +403,13 @@ fn hex_byte(digits: &[u8]) -> Option<u8> {
         Ok(text) => text,
     };
     return u8::from_str_radix(text, 16).ok();
+}
+
+/// The file that the editor opens, and its text.
+fn opened_text(notification: Notification) -> Option<(PathBuf, String)> {
+    let opened = read::<DidOpenTextDocument>(notification).or_none()?;
+    let path = uri_to_path(&opened.text_document.uri).or_none()?;
+    return Some((path, opened.text_document.text));
 }
 
 fn params<T>(request: Request) -> Result<T, RequestError>
