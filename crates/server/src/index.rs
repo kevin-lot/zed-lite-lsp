@@ -897,21 +897,7 @@ pub fn flatten_use(
             let alias = path.last().cloned();
             out.push((alias, path));
         }
-        "scoped_use_list" => {
-            let mut inner = prefix.to_vec();
-            match node.child_by_field_name("path") {
-                None => {}
-                Some(path) => {
-                    inner.extend(segments(path, text));
-                }
-            }
-            match node.child_by_field_name("list") {
-                None => {}
-                Some(list) => {
-                    flatten_use(list, text, &inner, out);
-                }
-            }
-        }
+        "scoped_use_list" => flatten_scoped_list(node, text, prefix, out),
         "use_as_clause" => {
             let mut path = prefix.to_vec();
             match node.child_by_field_name("path") {
@@ -1162,23 +1148,9 @@ fn collect_item(node: Node<'_>, ctx: &mut Collect<'_>) {
         Kind::Enum => collect_variants(node, &name_text, ctx),
         Kind::Field | Kind::Macro | Kind::TypeAlias | Kind::Variant => {}
         Kind::Fn | Kind::Method => collect_block(node.child_by_field_name("body"), ctx),
-        Kind::Mod => match node.child_by_field_name("body") {
-            None => {}
-            Some(body) => {
-                ctx.modules.push(name_text);
-                collect(body, ctx);
-                ctx.modules.pop();
-            }
-        },
+        Kind::Mod => collect_module(node, name_text, ctx),
         Kind::Struct | Kind::Union => collect_fields(node, &name_text, ctx),
-        Kind::Trait => match node.child_by_field_name("body") {
-            None => {}
-            Some(body) => {
-                let saved = (ctx.owner.replace(name_text), ctx.trait_name.take());
-                collect(body, ctx);
-                (ctx.owner, ctx.trait_name) = saved;
-            }
-        },
+        Kind::Trait => collect_trait(node, name_text, ctx),
     }
 }
 
@@ -1244,6 +1216,18 @@ fn collect_macro_body(node: Node<'_>, ctx: &mut Collect<'_>) {
     ctx.uses.append(&mut inner.uses);
 }
 
+/// The items in the body of `mod name { … }`.
+fn collect_module(node: Node<'_>, name: String, ctx: &mut Collect<'_>) {
+    match node.child_by_field_name("body") {
+        None => {}
+        Some(body) => {
+            ctx.modules.push(name);
+            collect(body, ctx);
+            ctx.modules.pop();
+        }
+    }
+}
+
 /// Every identifier of the tree, as byte ranges.
 fn collect_occurrences(node: Node<'_>, out: &mut Vec<(u32, u32)>) {
     let mut cursor = node.walk();
@@ -1266,6 +1250,18 @@ fn collect_occurrences(node: Node<'_>, out: &mut Vec<(u32, u32)>) {
     }
 }
 
+/// The items in the body of a trait: the trait is their owner.
+fn collect_trait(node: Node<'_>, name: String, ctx: &mut Collect<'_>) {
+    match node.child_by_field_name("body") {
+        None => {}
+        Some(body) => {
+            let saved = (ctx.owner.replace(name), ctx.trait_name.take());
+            collect(body, ctx);
+            (ctx.owner, ctx.trait_name) = saved;
+        }
+    }
+}
+
 fn collect_variants(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
     let body = match node.child_by_field_name("body") {
         None => return,
@@ -1279,6 +1275,28 @@ fn collect_variants(node: Node<'_>, owner: &str, ctx: &mut Collect<'_>) {
         ctx.push(name, Kind::Variant, Some(owner.to_owned()), None);
         let variant_name = ctx.text.get(name.byte_range()).unwrap_or("").to_owned();
         collect_fields(variant, &variant_name, ctx);
+    }
+}
+
+/// The parts of `path::{ … }` in a `use` tree.
+fn flatten_scoped_list(
+    node: Node<'_>,
+    text: &str,
+    prefix: &[String],
+    out: &mut Vec<(Option<String>, Vec<String>)>,
+) {
+    let mut inner = prefix.to_vec();
+    match node.child_by_field_name("path") {
+        None => {}
+        Some(path) => {
+            inner.extend(segments(path, text));
+        }
+    }
+    match node.child_by_field_name("list") {
+        None => {}
+        Some(list) => {
+            flatten_use(list, text, &inner, out);
+        }
     }
 }
 

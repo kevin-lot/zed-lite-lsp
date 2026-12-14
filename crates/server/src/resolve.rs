@@ -571,6 +571,18 @@ impl<'world> Resolver<'world> {
         return found;
     }
 
+    /// The item with the fields that a literal or a pattern names: a variant, or the item of a type.
+    fn field_owner(&self, res: &Res) -> Option<(Src, Decl)> {
+        match res {
+            Res::Item(src, decl) if decl.kind == Kind::Variant => return Some((*src, *decl)),
+            Res::Item(..) | Res::Local(_) | Res::Module(..) => {}
+        }
+        match self.ty_of_res(res) {
+            Ty::Adt(adt) => return Some(adt.item),
+            Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => return None,
+        }
+    }
+
     /// The type of a field, with the generic arguments of its owner.
     fn field_type(&self, field: &Res, owner: &Ty) -> Option<Ty> {
         let def = self.def(field).or_none()?;
@@ -857,6 +869,30 @@ impl<'world> Resolver<'world> {
                     .map(|target| return self.ty_of_res(&target));
             }
             _ => return None,
+        }
+    }
+
+    /// What a name after `item::` gives.
+    fn item_child(&self, item: &Res, kind: Kind, name: &str) -> Vec<Res> {
+        match kind {
+            Kind::Const
+            | Kind::Field
+            | Kind::Fn
+            | Kind::Macro
+            | Kind::Method
+            | Kind::Mod
+            | Kind::Static
+            | Kind::Variant => return Vec::new(),
+            Kind::Enum => {
+                let variants = self.variants(*item, name);
+                if !variants.is_empty() {
+                    return variants;
+                }
+                return self.members(&self.ty_of_res(item), name, true);
+            }
+            Kind::Struct | Kind::Trait | Kind::TypeAlias | Kind::Union => {
+                return self.members(&self.ty_of_res(item), name, true);
+            }
         }
     }
 
@@ -1155,26 +1191,7 @@ impl<'world> Resolver<'world> {
             Some(guard) => guard,
         };
         match parent {
-            Res::Item(_, decl) => match decl.kind {
-                Kind::Const
-                | Kind::Field
-                | Kind::Fn
-                | Kind::Macro
-                | Kind::Method
-                | Kind::Mod
-                | Kind::Static
-                | Kind::Variant => return Vec::new(),
-                Kind::Enum => {
-                    let variants = self.variants(*parent, name);
-                    if !variants.is_empty() {
-                        return variants;
-                    }
-                    return self.members(&self.ty_of_res(parent), name, true);
-                }
-                Kind::Struct | Kind::Trait | Kind::TypeAlias | Kind::Union => {
-                    return self.members(&self.ty_of_res(parent), name, true);
-                }
-            },
+            Res::Item(_, decl) => return self.item_child(parent, decl.kind, name),
             Res::Local(_) => return self.members(&self.ty_of_res(parent), name, true),
             Res::Module(src, module) => return self.lookup_in_module(*src, *module, name),
         }
@@ -1299,10 +1316,11 @@ impl<'world> Resolver<'world> {
             "crate" | "identifier" | "self" | "super" | "type_identifier" => {
                 return self.first_segment(ctx, node, Ns::Type);
             }
-            "generic_type" => match node.child_by_field_name("type") {
-                None => return Vec::new(),
-                Some(inner) => return self.resolve_path(ctx, inner),
-            },
+            "generic_type" => {
+                return node
+                    .child_by_field_name("type")
+                    .map_or_default(|inner| return self.resolve_path(ctx, inner));
+            }
             "scoped_identifier" | "scoped_type_identifier" => {
                 let name = match node.child_by_field_name("name") {
                     None => return Vec::new(),
@@ -1382,12 +1400,7 @@ impl<'world> Resolver<'world> {
                         })
                         .unwrap_or(Ty::Unknown);
                 }
-                "trait_item" => {
-                    return match self.self_item(ctx, node) {
-                        None | Some(Res::Local(_) | Res::Module(..)) => Ty::Unknown,
-                        Some(Res::Item(src, decl)) => Ty::Bounds(vec![(src, decl)]),
-                    };
-                }
+                "trait_item" => return trait_type(self.self_item(ctx, node)),
                 _ => current = scope.parent(),
             }
         }
@@ -1413,13 +1426,7 @@ impl<'world> Resolver<'world> {
         };
         let mut found = Vec::new();
         for res in self.resolve_path(ctx, type_node) {
-            let item = match res {
-                Res::Item(src, decl) if decl.kind == Kind::Variant => Some((src, decl)),
-                Res::Item(..) | Res::Local(_) | Res::Module(..) => match self.ty_of_res(&res) {
-                    Ty::Adt(adt) => Some(adt.item),
-                    Ty::Array(_) | Ty::Bounds(_) | Ty::Unknown => None,
-                },
-            };
+            let item = self.field_owner(&res);
             found.extend(item.map_or_default(|item| return self.fields_of(item, name)));
         }
         return found;
@@ -2083,6 +2090,14 @@ fn special_module(index: &index::Index, module: ModId, keyword: &str) -> Option<
             return info.parent;
         }
         _ => return None,
+    }
+}
+
+/// The type of `Self` in a trait: the trait is its bound.
+fn trait_type(item: Option<Res>) -> Ty {
+    match item {
+        None | Some(Res::Local(_) | Res::Module(..)) => return Ty::Unknown,
+        Some(Res::Item(src, decl)) => return Ty::Bounds(vec![(src, decl)]),
     }
 }
 

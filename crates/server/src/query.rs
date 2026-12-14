@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use tree_sitter::Node;
 use zed_lite_lsp_exit::{OrError as _, OrNone as _};
 
 use crate::offset::{to_u32, to_usize};
-use crate::resolve::{self, Def, Res, Resolver};
+use crate::resolve::{self, Ctx, Def, Res, Resolver};
 use crate::world::{Src, World};
 
 /// The strict and the reserved keywords of Rust 2024: a rename to one of them breaks the code.
@@ -64,22 +65,7 @@ pub fn definition(world: &World, path: &Path, offset: usize) -> Vec<Loc> {
             && parent.child_by_field_name("name") == Some(node);
     });
     if is_mod_name {
-        let start_of_file = resolver
-            .mod_item_target(&ctx, node)
-            .and_then(|res| match res {
-                Res::Item(..) | Res::Local(_) => return None,
-                Res::Module(module_src, module) => {
-                    return resolver.module_file(module_src, module).map(|file| {
-                        return Def {
-                            end: 0,
-                            file,
-                            src: module_src,
-                            start: 0,
-                        };
-                    });
-                }
-            });
-        match start_of_file {
+        match module_start(&resolver, &ctx, node) {
             None => {}
             Some(def) => return location(world, def).into_iter().collect(),
         }
@@ -210,6 +196,21 @@ fn location(world: &World, def: Def) -> Option<Loc> {
             path: path.to_path_buf(),
             start: def.start,
         };
+    });
+}
+
+/// The start of the file of the module that `mod name;` declares.
+fn module_start(resolver: &Resolver<'_>, ctx: &Ctx, name: Node<'_>) -> Option<Def> {
+    let (src, module) = match resolver.mod_item_target(ctx, name).or_none()? {
+        Res::Item(..) | Res::Local(_) => return None,
+        Res::Module(src, module) => (src, module),
+    };
+    let file = resolver.module_file(src, module).or_none()?;
+    return Some(Def {
+        end: 0,
+        file,
+        src,
+        start: 0,
     });
 }
 

@@ -197,27 +197,12 @@ pub fn layout(file: &Path) -> Layout {
     let name = manifest.crate_name().unwrap_or_else(|| return stem(&dir));
     let default_lib = dir.join("src").join("lib.rs");
     let lib_path = manifest.lib_path.map(|path| return dir.join(path));
-    match lib_path.filter(|lib| return *lib != default_lib) {
+    let in_library = lib_path
+        .filter(|lib| return *lib != default_lib)
+        .and_then(|lib| return library_layout(file, lib, &name, &parts));
+    match in_library {
         None => {}
-        Some(lib) => {
-            match lib
-                .parent()
-                .and_then(|base| return file.strip_prefix(base).ok())
-            {
-                Some(rest)
-                    if !is_target_folder(&parts)
-                        && !parts.starts_with(&["src".to_owned(), "bin".to_owned()])
-                        && parts != ["src", "main.rs"] =>
-                {
-                    let rest: Vec<String> = rest
-                        .iter()
-                        .map(|part| return part.to_string_lossy().into_owned())
-                        .collect();
-                    return modules(name, lib, true, &rest);
-                }
-                None | Some(_) => {}
-            }
-        }
+        Some(found) => return found,
     }
     let (folder, rest) = match parts.split_first() {
         None => return alone,
@@ -318,6 +303,25 @@ fn lib_path(dir: &Path) -> Option<PathBuf> {
     return Manifest::read(dir)
         .lib_path
         .map(|path| return dir.join(path));
+}
+
+/// The layout of a file in the folder of `[lib] path`. The other targets have their own root.
+fn library_layout(file: &Path, lib: PathBuf, name: &str, parts: &[String]) -> Option<Layout> {
+    if is_target_folder(parts)
+        || parts.starts_with(&["src".to_owned(), "bin".to_owned()])
+        || parts == ["src", "main.rs"]
+    {
+        return None;
+    }
+    let base = lib.parent().or_none()?;
+    let rest: Vec<String> = file
+        .strip_prefix(base)
+        .ok()
+        .or_none()?
+        .iter()
+        .map(|part| return part.to_string_lossy().into_owned())
+        .collect();
+    return Some(modules(name.to_owned(), lib, true, &rest));
 }
 
 /// The module path of the remaining parts of a file path.
