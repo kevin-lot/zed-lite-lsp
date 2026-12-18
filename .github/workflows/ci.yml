@@ -24,9 +24,9 @@ on:
   workflow_call:
     inputs:
       # The version of the release, from create-tag. A pull request has none.
-      # Required: a release without it would build a server of version 0.0.0.
       version:
-        required: true
+        default: ""
+        required: false
         type: string
 
 # Read only, whatever the default of the repository.
@@ -77,6 +77,12 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
+      # A release without the version of create-tag would publish files of version 0.0.0.
+      - if: github.event_name != 'pull_request' && inputs.version == ''
+        name: Stop a release without its version
+        run: |
+          echo "::error::No version: see the outputs of the job create-tag in release.yml."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
