@@ -11,7 +11,7 @@ pub mod resolve;
 pub mod server;
 pub mod world;
 
-/// The version of the release: `release.yml` gives it to `mise run local:package`.
+/// The version of the release: the `package` job of `ci.yml` gives it to `mise run local:package`.
 pub const VERSION: &str = version(option_env!("RELEASE_VERSION"));
 
 /// A pull request gives an empty `RELEASE_VERSION`, and a computer gives none: both are `0.0.0`.

@@ -24,9 +24,9 @@ on:
   workflow_call:
     inputs:
       # The version of the release, from create-tag. A pull request has none.
+      # Required: a release without it would build a server of version 0.0.0.
       version:
-        default: ""
-        required: false
+        required: true
         type: string
 
 # Read only, whatever the default of the repository.

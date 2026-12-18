@@ -119,8 +119,9 @@ The extension, in `extension/`, gives Zed the command of the server. It takes th
 
 Each commit of `main` is a release (`.github/workflows/release.yml`). The version comes from the
 Conventional Commits since the last tag. Only `generated:hardening:create-tag` chooses it:
-`release.yml` gives it to `mise run local:package` in `RELEASE_VERSION`, and the server reads it when
-it builds (`VERSION` in `crates/server/src/lib.rs`). No task looks for a git tag. Without
+`release.yml` gives it to the `version` input of `ci.yml`, whose `package` job gives it to
+`mise run local:package` in `RELEASE_VERSION`. The server reads it when it builds (`VERSION` in
+`crates/server/src/lib.rs`). No other task looks for a git tag. Without
 `RELEASE_VERSION`, in a pull request or on a computer, the version is `0.0.0`.
 
 The release has one file, `zed-lite-lsp-x86_64-unknown-linux-gnu.gz`: `mise run local:package`
