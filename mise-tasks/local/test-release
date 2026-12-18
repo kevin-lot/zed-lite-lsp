@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+#MISE description="Test the choice of the version of the server in local:package"
+set -o errexit -o nounset -o pipefail
+
+# shellcheck source=mise-tasks/local/lib/release.sh
+source "${MISE_PROJECT_ROOT:-${PWD}}/mise-tasks/local/lib/release.sh"
+
+# The number of the tests that failed. Each test adds 1 when it fails.
+failures=0
+
+# Makes a commit in the git repository of the current folder. The global configuration of the
+# computer is off: no hook and no signature.
+commit() {
+  git -c user.email=test@example.invalid -c user.name=test commit --allow-empty --message="$1" \
+    --quiet
+}
+
+# Compares the version of the current repository with the expected version, or with a failure
+# when the expected version is empty.
+expect_version() {
+  local actual expected="$2" name="$1"
+  if ! actual="$(server_version 2>/dev/null)"; then
+    actual=""
+  fi
+  # shellcheck disable=SC2053 # The expected version can hold a glob: the hash of a commit.
+  if [[ "${actual}" == ${expected} ]]; then
+    return
+  fi
+  echo "FAIL ${name}: expected '${expected}', got '${actual}'" >&2
+  failures=$((failures + 1))
+}
+
+# Makes an empty git repository in a new folder, and goes into it.
+new_repository() {
+  cd "$(mktemp --directory --tmpdir="${work_path}")"
+  git init --quiet
+  commit one
+}
+
+test_copy_has_same_form() {
+  if require_same_release_form 2>/dev/null; then
+    return
+  fi
+  echo "FAIL copy has same form: RELEASE_FORM differs from ${CREATE_RELEASE_PATH}" >&2
+  failures=$((failures + 1))
+}
+
+test_no_release_tag() {
+  new_repository
+  git tag v1.0.0-rc1
+  git tag vtest
+  expect_version "no release tag" ""
+}
+
+test_tag_of_commit() {
+  new_repository
+  git tag v1.2.3
+  git tag v1.2.3.4
+  git tag v1.3.0-rc1
+  git tag v01.4.0
+  expect_version "tag of the commit" "1.2.3"
+}
+
+test_tag_of_history() {
+  new_repository
+  git tag v0.1.0
+  git tag v0.1.0.1
+  commit two
+  commit three
+  expect_version "tag of the history" "0.1.0-2-g*"
+}
+
+main() {
+  # Global: the folder of the test repositories, which new_repository reads.
+  work_path="$(mktemp --directory)"
+  # shellcheck disable=SC2064 # The path is known now.
+  trap "rm --force --recursive '${work_path}'" EXIT
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  test_copy_has_same_form
+  test_no_release_tag
+  test_tag_of_commit
+  test_tag_of_history
+  if ((failures > 0)); then
+    fail "${failures} test(s) failed."
+  fi
+  echo "local:test-release: all the tests pass."
+}
+
+main "$@"

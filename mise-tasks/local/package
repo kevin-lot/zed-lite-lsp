@@ -5,50 +5,8 @@ set -o errexit -o nounset -o pipefail
 # The name that extension/src/download.rs looks for in the release.
 readonly TARGET="x86_64-unknown-linux-gnu"
 
-# The form of a release tag in generated:hardening:create-release. Another tag (v1.0.0-rc1,
-# v1.2.3.4) is not a release.
-readonly RELEASE_FORM='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-
-# The sync of Hardening updates this copy, not RELEASE_FORM above.
-readonly CREATE_RELEASE_PATH="mise-tasks/generated/hardening/create-release"
-
-fail() {
-  echo "local:package: $1" >&2
-  exit 1
-}
-
-# Stops when Hardening changed the form of a release tag: the server must print the tag of the
-# release.
-require_same_release_form() {
-  if ! grep --fixed-strings --line-regexp --quiet "readonly RELEASE_FORM='${RELEASE_FORM}'" \
-    "${CREATE_RELEASE_PATH}"; then
-    fail "RELEASE_FORM is not the same as in ${CREATE_RELEASE_PATH}. Copy it from there."
-  fi
-}
-
-# The highest release tag, or nothing. The arguments are options of git tag. grep fails when there
-# is no release tag.
-highest_release_tag() {
-  git tag --sort=version:refname "$@" | { grep --extended-regexp "${RELEASE_FORM}" || true; } \
-    | tail --lines=1
-}
-
-# create-release takes the highest release tag of the commit: the server prints the same. A commit
-# with no release tag gets the version of the last release, with the number of commits after it.
-server_version() {
-  local base described tag
-  tag="$(highest_release_tag --points-at=HEAD)"
-  if [[ -n "${tag}" ]]; then
-    echo "${tag#v}"
-    return
-  fi
-  base="$(highest_release_tag --merged=HEAD)"
-  if [[ -z "${base}" ]]; then
-    fail "No release tag in the history of HEAD. The checkout needs fetch-depth: 0."
-  fi
-  described="$(git describe --match="${base}" --tags)"
-  echo "${described#v}"
-}
+# shellcheck source=mise-tasks/local/lib/release.sh
+source "${MISE_PROJECT_ROOT:-${PWD}}/mise-tasks/local/lib/release.sh"
 
 main() {
   local version
