@@ -5,11 +5,14 @@ set -o errexit -o nounset -o pipefail
 # The name that extension/src/download.rs looks for in the release.
 readonly TARGET="x86_64-unknown-linux-gnu"
 
-# generated:hardening:create-release takes the highest release tag of the commit: the server prints
-# the same. A tag with a hyphen (v1.0.0-rc1) is not a release. grep fails when the commit has no
-# release tag.
-version="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --points-at HEAD --sort=version:refname \
-  | { grep --invert-match -e - || true; } | tail --lines=1)"
+# The form of a release tag in generated:hardening:create-release. Another tag (v1.0.0-rc1,
+# v1.2.3.4) is not a release.
+readonly RELEASE_FORM='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+# create-release takes the highest release tag of the commit: the server prints the same. grep fails
+# when the commit has no release tag.
+version="$(git tag --points-at HEAD --sort=version:refname \
+  | { grep --extended-regexp "${RELEASE_FORM}" || true; } | tail --lines=1)"
 if [[ -z "${version}" ]]; then
   version="$(git describe --exclude '*-*' --match 'v[0-9]*.[0-9]*.[0-9]*' --tags)"
 fi
