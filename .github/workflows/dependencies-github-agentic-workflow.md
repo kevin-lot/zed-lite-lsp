@@ -23,10 +23,10 @@ network:
   allowed:
     # The releases of the mise tools (mise latest).
     - api.github.com
-    # The OSV advisories (mise run hardening:audit).
+    # The OSV advisories (mise run generated:hardening:audit).
     - api.osv.dev
     - defaults
-    # The downloads of the mise tools, and the tasks of Hardening (mise run local:check).
+    # The downloads of the mise tools.
     - github
     - rust
 on:
@@ -65,9 +65,6 @@ safe-outputs:
     title: false
 steps:
   - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
-  # The coding rules, in a file that the agent reads.
-  - name: Coding rules
-    run: mise run hardening:prompt apply-guidelines --save-prompt /tmp/gh-aw/agent/apply-guidelines.md
 timeout-minutes: 60
 tools:
   # Claude Code's syntax; gh-aw adds the git commands that a pull request needs.
@@ -77,9 +74,8 @@ tools:
     - "mise install"
     - "mise latest:*"
     - "mise lock --platform linux-x64"
-    - "mise run hardening:audit"
     - "mise run local:check"
-    - "mise run hardening:check-code"
+    - "mise run generated:hardening:audit"
   edit:
   # The time limit of a command, in seconds. The default is 60: too short for the check.
   timeout: 1800
@@ -103,9 +99,8 @@ its parts one at a time.
      `git merge origin/main`. You add your commits to this pull request.
    - If there is none, run `git checkout -B deps/github-agentic-workflow origin/main`.
 
-   Before you change code, read `/tmp/gh-aw/agent/apply-guidelines.md`, the coding rules, and
-   follow them. The task `hardening:fix-code` does not run here: fix each finding of
-   `mise run local:check` yourself.
+   Before you change code, read the coding rules in `.claude/rules/apply-guidelines-generated/`, and
+   follow them. Fix each finding of `mise run local:check` yourself.
 2. For each tool in the [tools] of mise.toml, run `mise latest <tool>`. If this version is newer
    than the version in mise.toml, change it there (for rust, also `rust-version` in Cargo.toml and
    extension/Cargo.toml: major.minor only). Run `mise lock --platform linux-x64` (the checksums
@@ -126,10 +121,10 @@ its parts one at a time.
      changed in the code.
    - If you cannot make the check pass, undo this dependency (git checkout) and go on with the
      next one.
-5. Run `mise run hardening:audit`. For each vulnerability that has a fixed version, update the crate
-   (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
-   `mise run local:check` and commit with the message "fix(deps): <crate> <version> (<advisory ID>)".
-   Do not add an accepted advisory. Do not change an `effectiveUntil` date.
+5. Run `mise run generated:hardening:audit`. For each vulnerability that has a fixed version, update
+   the crate (`cargo update --package <crate> --precise <version>`, or its Cargo.toml), run
+   `mise run local:check` and commit with the message "fix(deps): <crate> <version> (<advisory
+   ID>)". Do not add an accepted advisory. Do not change an `effectiveUntil` date.
 6. If you made no commit, stop: propose nothing.
 7. Write a text that lists each update, each dependency that you had to leave out, with the
    reason, and each advisory that has no fix. If the `effectiveUntil` date of an accepted

@@ -42,7 +42,7 @@ jobs:
           # Only the tool of this task: without it, `mise run` installs all the tools of mise.toml.
           MISE_ENABLE_TOOLS: osv-scanner
         name: Audit
-        run: mise run hardening:audit
+        run: mise run generated:hardening:audit
     timeout-minutes: 10
 
   check:

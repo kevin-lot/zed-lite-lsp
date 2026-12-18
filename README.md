@@ -45,7 +45,8 @@ zed-lite-lsp index --walk ~/project-a ~/project-b
 mise run local:check
 ```
 
-It checks the format, the coding rules, clippy, the tests, the shell scripts and the workflows.
+It checks the format, clippy and the tests. Hardening checks the coding rules, the shell scripts
+and the workflows.
 It also lints the extension for `wasm32-wasip2`. Each merge to `main` publishes a release.
 
 ## License
