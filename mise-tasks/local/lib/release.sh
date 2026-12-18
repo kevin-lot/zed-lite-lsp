@@ -33,10 +33,8 @@ require_same_release_form() {
   fi
 }
 
-# The version of the server, without the v. create-release takes the highest release tag of the
-# commit: the server prints the same. A commit with no release tag gets the version of the last
-# release, with the number of commits after it. The callers run this function in a command
-# substitution, where errexit is off: thus each step returns its failure.
+# The server prints the tag of create-release. A command substitution turns errexit off: thus each
+# step returns its failure.
 server_version() {
   local base described tag
   tag="$(highest_release_tag --points-at=HEAD)" || return

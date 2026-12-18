@@ -5,43 +5,71 @@ set -o errexit -o nounset -o pipefail
 # shellcheck source=mise-tasks/local/lib/release.sh
 source "${MISE_PROJECT_ROOT:-${PWD}}/mise-tasks/local/lib/release.sh"
 
-# The number of the tests that failed. Each test adds 1 when it fails.
+# Global: each test adds 1 when it fails, and report reads it.
 failures=0
+# Global: isolate_git makes this folder, and new_repository puts the test repositories in it.
+work_path=""
 
-# Makes a commit in the git repository of the current folder. The global configuration of the
-# computer is off: no hook and no signature.
 commit() {
   git -c user.email=test@example.invalid -c user.name=test commit --allow-empty --message="$1" \
     --quiet
 }
 
-# Compares the version of the current repository with the expected version, or with a failure
-# when the expected version is empty.
-expect_version() {
-  local actual expected="$2" name="$1"
-  if ! actual="$(server_version 2>/dev/null)"; then
-    actual=""
+# The test passes when server_version fails with this message.
+expect_failure() {
+  local errors expected="$2" name="$1"
+  if ! errors="$(server_version 2>&1 >/dev/null)" && [[ "${errors}" == *"${expected}"* ]]; then
+    return
   fi
-  # shellcheck disable=SC2053 # The expected version can hold a glob: the hash of a commit.
-  if [[ "${actual}" == ${expected} ]]; then
+  echo "FAIL ${name}: expected the failure '${expected}', got '${errors}'" >&2
+  failures=$((failures + 1))
+}
+
+# The expected version can hold a glob: the hash of a commit.
+expect_version() {
+  local actual="" expected="$2" name="$1"
+  # shellcheck disable=SC2053 # The glob of the expected version.
+  if actual="$(server_version)" && [[ "${actual}" == ${expected} ]]; then
     return
   fi
   echo "FAIL ${name}: expected '${expected}', got '${actual}'" >&2
   failures=$((failures + 1))
 }
 
-# Makes an empty git repository in a new folder, and goes into it.
+# A hook of the project exports GIT_DIR and the like: without unset, the tests write in the
+# repository of the project. Without the configuration of the computer, no hook and no signature run.
+isolate_git() {
+  local -a local_variables
+  mapfile -t local_variables < <(git rev-parse --local-env-vars)
+  unset "${local_variables[@]}"
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  work_path="$(mktemp --directory)"
+  trap remove_work_folder EXIT
+}
+
 new_repository() {
   cd "$(mktemp --directory --tmpdir="${work_path}")"
   git init --quiet
   commit one
 }
 
+remove_work_folder() {
+  rm --force --recursive "${work_path}"
+}
+
+report() {
+  if ((failures > 0)); then
+    fail "${failures} test(s) failed."
+  fi
+  echo "local:test-release: all the tests pass."
+}
+
 test_copy_has_same_form() {
-  if require_same_release_form 2>/dev/null; then
+  # fail stops the shell: the subshell keeps the other tests.
+  if (require_same_release_form); then
     return
   fi
-  echo "FAIL copy has same form: RELEASE_FORM differs from ${CREATE_RELEASE_PATH}" >&2
+  echo "FAIL copy has same form" >&2
   failures=$((failures + 1))
 }
 
@@ -49,7 +77,7 @@ test_no_release_tag() {
   new_repository
   git tag v1.0.0-rc1
   git tag vtest
-  expect_version "no release tag" ""
+  expect_failure "no release tag" "No release tag in the history of HEAD"
 }
 
 test_tag_of_commit() {
@@ -71,19 +99,12 @@ test_tag_of_history() {
 }
 
 main() {
-  # Global: the folder of the test repositories, which new_repository reads.
-  work_path="$(mktemp --directory)"
-  # shellcheck disable=SC2064 # The path is known now.
-  trap "rm --force --recursive '${work_path}'" EXIT
-  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  isolate_git
   test_copy_has_same_form
   test_no_release_tag
   test_tag_of_commit
   test_tag_of_history
-  if ((failures > 0)); then
-    fail "${failures} test(s) failed."
-  fi
-  echo "local:test-release: all the tests pass."
+  report
 }
 
 main "$@"
