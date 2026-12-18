@@ -40,7 +40,10 @@ expect_version() {
 # repository of the project. Without the configuration of the computer, no hook and no signature run.
 isolate_git() {
   local -a local_variables
-  mapfile -t local_variables < <(git rev-parse --local-env-vars)
+  local names
+  # errexit does not see a failure in a process substitution: thus a variable first.
+  names="$(git rev-parse --local-env-vars)"
+  mapfile -t local_variables <<<"${names}"
   unset "${local_variables[@]}"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   work_path="$(mktemp --directory)"
@@ -48,7 +51,10 @@ isolate_git() {
 }
 
 new_repository() {
-  cd "$(mktemp --directory --tmpdir="${work_path}")"
+  local repository_path
+  # cd "" succeeds: a failure of mktemp in the argument of cd puts the test in the project.
+  repository_path="$(mktemp --directory --tmpdir="${work_path}")"
+  cd "${repository_path}"
   git init --quiet
   commit one
 }
@@ -59,7 +65,8 @@ remove_work_folder() {
 
 report() {
   if ((failures > 0)); then
-    fail "${failures} test(s) failed."
+    echo "local:test-release: ${failures} test(s) failed." >&2
+    exit 1
   fi
   echo "local:test-release: all the tests pass."
 }
