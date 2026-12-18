@@ -28,7 +28,8 @@ expect_failure() {
 # The expected version can hold a glob: the hash of a commit.
 expect_version() {
   local actual="" expected="$2" name="$1"
-  # shellcheck disable=SC2053 # The glob of the expected version.
+  # The glob of the expected version.
+  # shellcheck disable=SC2053
   if actual="$(server_version)" && [[ "${actual}" == ${expected} ]]; then
     return
   fi
@@ -99,8 +100,10 @@ test_tag_of_commit() {
 test_tag_of_history() {
   new_repository
   git tag v0.1.0
-  git tag v0.1.0.1
   commit two
+  # Nearer to HEAD than v0.1.0, but not releases.
+  git tag v0.1.0.1
+  git tag v0.2.0-rc1
   commit three
   expect_version "tag of the history" "0.1.0-2-g*"
 }

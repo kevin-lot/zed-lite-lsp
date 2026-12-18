@@ -1,8 +1,6 @@
 # shellcheck shell=bash
 # The release version of the server. local:package and local:test-release source this file.
 
-# The folder of the project. The tasks that source this file use it.
-# shellcheck disable=SC2034
 readonly PROJECT_PATH="${MISE_PROJECT_ROOT:-${PWD}}"
 
 # The sync of Hardening updates this copy, not RELEASE_FORM below.
