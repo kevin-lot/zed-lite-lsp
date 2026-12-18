@@ -5,14 +5,9 @@ set -o errexit -o nounset -o pipefail
 # The name that extension/src/download.rs looks for in the release.
 readonly TARGET="x86_64-unknown-linux-gnu"
 
-# shellcheck source=mise-tasks/local/lib/release.sh
-source "${MISE_PROJECT_ROOT:-${PWD}}/mise-tasks/local/lib/release.sh"
-
+# The build reads RELEASE_VERSION, from release.yml: without it, the server is 0.0.0.
 main() {
-  local version
-  require_same_release_form
-  version="$(server_version)"
-  ZED_LITE_LSP_VERSION="${version}" cargo build --locked --package zed-lite-lsp --release --target "${TARGET}"
+  cargo build --locked --package zed-lite-lsp --release --target "${TARGET}"
   rm --force --recursive dist
   mkdir dist
   gzip --best --no-name --stdout "target/${TARGET}/release/zed-lite-lsp" >"dist/zed-lite-lsp-${TARGET}.gz"
