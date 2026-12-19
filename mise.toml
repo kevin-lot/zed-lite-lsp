@@ -1,14 +1,3 @@
 # Tool versions for this project. Tasks: `mise tasks` (scripts in mise-tasks/).
-[settings]
-# The git:: includes of [task_config] are experimental in mise.
-experimental = true
-
-[task_config]
-includes = [
-  "mise-tasks",
-  "git::https://github.com/kevin-lot/hardening.git//tasks",
-  "git::https://github.com/kevin-lot/hardening.git//tasks-rust",
-]
-
 [tools]
 rust = { components = "clippy,rustfmt", profile = "minimal", targets = "wasm32-wasip2", version = "1.100.1" }

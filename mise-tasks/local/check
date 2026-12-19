@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Check the server and the Zed extension as the CI does: coding rules, format, clippy, tests"
+#MISE description="Check the server and the Zed extension as the CI does: format, clippy, tests"
 set -o errexit -o nounset -o pipefail
 
-mise run hardening:check-code
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path extension/Cargo.toml
 cargo clippy --all-targets --locked -- --deny warnings

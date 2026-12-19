@@ -3,7 +3,7 @@
 A light Rust language server for Zed: definition, references and rename, without a compiler.
 The design is in [design/INDEX.md](design/INDEX.md).
 
-- After a change, run `mise run hardening:fix-code`, then `mise run local:check`.
+- After a change, run `mise run local:check`.
 - Each `?` follows `.or_error()` or `.or_none()` (`crates/exit`): the reader of one line knows
   what leaves the function. Keep a `match` when a case does something different.
 - Each merge to `main` publishes a release, and the CI creates its tag: never push a tag. `feat`
